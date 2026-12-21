@@ -152,6 +152,7 @@ impl<'a> Acc<'a> {
                 }
             }
         }
+        let (mut fill_l, mut max_fill_l, mut liquid_missing_ml) = (None, None, None);
         let count = if use_ == Use::Fill {
             let litres = kg * rates::LITRES_PER_KG + f64::from(liquid_ml.unwrap_or(0)) / 1000.0;
             let rule = self
@@ -165,6 +166,14 @@ impl<'a> Acc<'a> {
                         r.max_fill_swelling_l
                     } else {
                         r.max_fill_l
+                    };
+                    fill_l = Some(litres as f32);
+                    max_fill_l = Some(max as f32);
+                    liquid_missing_ml = match (liquid_ml, r.min_liquid_ml) {
+                        (Some(have), Some(min)) if f64::from(have) < min => {
+                            Some((min - f64::from(have)).ceil() as i32)
+                        }
+                        _ => None,
                     };
                     (litres / max - 1e-9).ceil()
                 }
@@ -181,6 +190,9 @@ impl<'a> Acc<'a> {
             vessel,
             use_,
             count,
+            fill_l,
+            max_fill_l,
+            liquid_missing_ml,
         });
         count
     }
@@ -484,6 +496,37 @@ mod tests {
         }
         let full = run(&[day(vec![fill])], &lines(1200.0, 800.0));
         assert_eq!(full.batches[0].count, 2);
+        // 2 kg × 1,15 + 2,6 l = 4,9 l, pour 3 l (les lentilles gonflent).
+        assert!(
+            (full.batches[0].fill_l.unwrap() - 4.9).abs() < 1e-3,
+            "{full:?}"
+        );
+        assert_eq!(full.batches[0].max_fill_l, Some(3.0));
+        assert_eq!(full.batches[0].liquid_missing_ml, None);
+    }
+
+    #[test]
+    fn cookeo_sans_assez_de_liquide() {
+        let fill = StepTime::Batch {
+            vessel: Vessel::Cookeo6l,
+            use_: Use::Fill,
+            ingredients: vec!["carrot".into()],
+            liquid_ml: Some(100),
+            active_s: 60,
+            wait_s: 600,
+            background: false,
+            join: false,
+        };
+        let t = run(
+            &[day(vec![fill])],
+            &[grams("carrot", 500.0, IngredientPrep::default())],
+        );
+        assert_eq!(t.batches[0].liquid_missing_ml, Some(150), "250 ml au moins");
+        let wok = run(
+            &[day(vec![batch(Vessel::Wok, Use::Sear, &["carrot"], 60, 0)])],
+            &[grams("carrot", 500.0, IngredientPrep::default())],
+        );
+        assert_eq!(wok.batches[0].fill_l, None, "le wok se compte en masse");
     }
 
     #[test]

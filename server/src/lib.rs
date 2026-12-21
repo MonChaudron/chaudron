@@ -146,6 +146,7 @@ impl AppState {
         menus::delete_menu,
         menus::move_slot,
         menus::freeze,
+        menus::apply_fix,
         menus::agenda,
         shopping::read_list,
         shopping::apply_ops,

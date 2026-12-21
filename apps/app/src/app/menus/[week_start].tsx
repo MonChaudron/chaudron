@@ -1,4 +1,4 @@
-import type { Meal, Menu, MenuSlot, Recipe, RecipeSummary, SlotInput } from '@chaudron/api';
+import type { Fix, Meal, Menu, MenuSlot, Recipe, RecipeSummary, SlotInput } from '@chaudron/api';
 import { errorMessage } from '@chaudron/api';
 import { addDays, copySlots, dateText, dayLabel, searchKey, space, todayIso, weekDays } from '@chaudron/domain';
 import { Redirect, Stack as Router, useLocalSearchParams, useRouter } from 'expo-router';
@@ -11,7 +11,7 @@ import { useLoad } from '../../lib/useLoad';
 import { Back, Body, Button, Card, Choice, Clamped, Columns, ErrorText, Field, ListRow, Loading, Pill, Row, Screen, Stack, Tag, Title } from '../../ui';
 import { GradePill } from '../../ui/nutrition';
 import { PricePill } from '../../ui/prices';
-import { mealLabels, type MoveRequest, MovePanel, SlotSummary, TextAction, Warnings, warningsOf } from '../../ui/menu';
+import { mealLabels, type MoveRequest, MovePanel, SlotFixes, SlotSummary, TextAction, Warnings, warningsOf } from '../../ui/menu';
 
 export default function MenuScreen() {
   const { week_start: weekStart, nouveau } = useLocalSearchParams<{ week_start: string; nouveau?: string }>();
@@ -43,6 +43,8 @@ interface Draft {
   portionsDate: string | null;
   /** Ingrédients congelés pour ce plat (codes) : gardés tels quels. */
   thaw: string[];
+  /** La découpe se fait la veille (solution appliquée) : gardé tel quel. */
+  prepAhead: boolean;
 }
 
 let drafts = 0;
@@ -62,6 +64,7 @@ function toDraft(slot: MenuSlot): Draft {
     note: slot.note ?? '',
     portionsDate: slot.portions_date ?? null,
     thaw: slot.thaw.map((t) => t.ingredient),
+    prepAhead: slot.prep_ahead,
   };
 }
 
@@ -78,6 +81,7 @@ function toInput(d: Draft): SlotInput {
     portions_date: d.portionsDate,
     note: d.note.trim() || null,
     thaw: d.thaw,
+    prep_ahead: d.prepAhead,
   };
 }
 
@@ -185,6 +189,26 @@ function Overview({ householdId, menu, today, busy, error, setBusy, setError, on
     }
   }
 
+  /** La solution appliquée en dernier : on peut l'annuler tant qu'on reste sur la page. */
+  const [applied, setApplied] = useState<Fix | null>(null);
+
+  async function applyFix(fix: Fix, undo: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      const { data, error: failure } = await api.POST('/api/v1/households/{id}/menus/{week_start}/slots/{slot_id}/fix', {
+        params: { path: { id: householdId, week_start: menu.week_start, slot_id: fix.slot } },
+        body: { fix, undo },
+      });
+      if (data) {
+        onChange(data);
+        setApplied(undo ? null : fix);
+      } else setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function remove() {
     setBusy(true);
     const { error: failure } = await api.DELETE('/api/v1/households/{id}/menus/{week_start}', {
@@ -220,6 +244,7 @@ function Overview({ householdId, menu, today, busy, error, setBusy, setError, on
                     <SlotSummary
                       slot={slot}
                       warnings={warningsOf(menu.warnings, slot.id).filter((w) => w.date === slot.date)}
+                      actions={<SlotFixes slot={slot} warnings={menu.warnings} applied={applied} busy={busy} onFix={(f, undo) => void applyFix(f, undo)} />}
                       onMore={() => setPanel(panel === slot.id ? null : slot.id)}
                       moreOpen={panel === slot.id}
                     />
@@ -297,7 +322,7 @@ function Composer({ householdId, menu, isNew, busy, error, onSave, onCancel }: {
   const add = (date: string, meal: Meal, recipe: RecipeSummary) => {
     setSlots((list) => [
       ...list,
-      { key: draftKey(), date, meal, recipe: recipe.slug, title: recipe.title, variant: null, covers: meal === 'dinner', diners: '', boxes: '', note: '', portionsDate: null, thaw: [] },
+      { key: draftKey(), date, meal, recipe: recipe.slug, title: recipe.title, variant: null, covers: meal === 'dinner', diners: '', boxes: '', note: '', portionsDate: null, thaw: [], prepAhead: false },
     ]);
     setPicking(null);
   };

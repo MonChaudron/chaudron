@@ -1,6 +1,6 @@
 // Composants des menus : un plat prévu (badges, avertissements), le panneau « Déplacer vers… », la poignée pour
 // glisser un plat d'un jour à l'autre.
-import type { Meal, MenuSlot, MoveMode, Warning } from '@chaudron/api';
+import type { Fix, Meal, MenuSlot, MoveMode, Warning } from '@chaudron/api';
 import { addDays, dayLabel, equipment as equipmentLabels, formatDuration, label as labelOf, type Notice, notices, servingsLabel, shortDateText, space, timingMinutes, vignetteOf, weekDays } from '@chaudron/domain';
 import { Link } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
@@ -117,6 +117,33 @@ export function TextAction({ label, onPress }: { label: string; onPress: () => v
 }
 
 /** Avertissements d'un plat (les autres concernent le repas ou le menu). */
+/**
+ * Les solutions d'un plat trop long ou trop plein, chacune applicable d'un geste ; la dernière appliquée s'annule.
+ * Elles valent pour ce créneau : la recette ne change pas.
+ */
+export function SlotFixes({ slot, warnings, applied, busy, onFix }: { slot: MenuSlot; warnings: Warning[]; applied: Fix | null; busy: boolean; onFix: (fix: Fix, undo: boolean) => void }) {
+  const fixes = warnings.flatMap((w) => w.fixes).filter((f) => f.slot === slot.id);
+  const undo = applied?.slot === slot.id ? applied : null;
+  if (!fixes.length && !undo) return null;
+  return (
+    <Stack gap={space[2]}>
+      {fixes.length ? <Body tone="muted" size={14}>Pour que ça tienne :</Body> : null}
+      {fixes.map((fix, i) => (
+        <Row key={`${fix.kind}-${i}`} gap={space[2]}>
+          <Body size={15}>{fix.text}</Body>
+          <Button label="Appliquer" busy={busy} onPress={() => onFix(fix, false)} />
+        </Row>
+      ))}
+      {undo ? (
+        <Row gap={space[2]}>
+          <Body tone="muted" size={15}>{`Appliqué : ${undo.text}`}</Body>
+          <TextAction label="Annuler" onPress={() => onFix(undo, true)} />
+        </Row>
+      ) : null}
+    </Stack>
+  );
+}
+
 export function warningsOf(warnings: Warning[], slotId: string) {
   return warnings.filter((w) => w.slots.includes(slotId));
 }

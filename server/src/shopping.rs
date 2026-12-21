@@ -889,10 +889,20 @@ pub async fn apply_ops(
     if body.ops.len() > 500 {
         return Err(ApiError::invalid("500 opérations au plus par envoi."));
     }
+    run_ops(&state, id, user, &body.ops).await.map(Json)
+}
+
+/// Applique des opérations sur les listes de courses du foyer, comme un téléphone les envoie.
+pub(crate) async fn run_ops(
+    state: &AppState,
+    id: Uuid,
+    user: Option<Uuid>,
+    ops: &[ShoppingOp],
+) -> ApiResult<OpsResult> {
     // Les menus concernés et leurs articles calculés (pour valider les clés et noter la quantité cochée).
     type Computed = HashMap<String, (Option<f32>, Vec<Uuid>)>;
     let mut menus: HashMap<Day, (Uuid, Computed)> = HashMap::new();
-    for op in &body.ops {
+    for op in ops {
         if let std::collections::hash_map::Entry::Vacant(entry) = menus.entry(op.week_start) {
             let menu_id = menu_id(&state.db, id, op.week_start)
                 .await
@@ -916,7 +926,7 @@ pub async fn apply_ops(
     let now = OffsetDateTime::now_utc();
     let mut applied = 0;
     let mut tx = state.db.begin().await?;
-    for op in &body.ops {
+    for op in ops {
         let (menu_id, computed) = &menus[&op.week_start];
         if apply(&mut tx, id, *menu_id, user, op, op.at.min(now), computed).await? {
             applied += 1;
@@ -927,7 +937,7 @@ pub async fn apply_ops(
     for week_start in menus.keys() {
         state.notify(id, "shopping", Some(*week_start), Some(cursor));
     }
-    Ok(Json(OpsResult { applied, cursor }))
+    Ok(OpsResult { applied, cursor })
 }
 
 /// Journal des opérations du foyer après `since` (500 au plus) : un téléphone qui revient en ligne rattrape ce qu'il

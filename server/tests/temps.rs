@@ -697,3 +697,335 @@ async fn sans_reglage_seuls_les_express(db: PgPool) {
         "{message}"
     );
 }
+
+// Solutions (PR C) : sous un repas trop long ou une cuve trop pleine, ce qui ramène dans les clous, la première en
+// tête ; un geste l'applique à ce créneau, et l'annule.
+
+/// Brocolis en dés et gnocchis sur la plaque : la découpe fait l'essentiel du temps actif.
+fn plaque() -> Value {
+    json!({
+        "title": "Plaque de gnocchis",
+        "ingredients": [
+            {"ingredient": "broccoli", "qty": 200, "unit": "g", "role": "veg"},
+            {"ingredient": "pasta", "qty": 100, "unit": "g", "role": "starch"},
+        ],
+        "variants": [{"label": "Plaque", "active_min": 15, "total_min": 35, "phases": [
+            {"title": "Découper", "text": "Brocolis en petits dés.",
+             "time": {"kind": "prep", "cuts": [{"ingredient": "broccoli", "cut": "dice"}]}},
+            {"title": "Four", "text": "20 min à 220 °C.",
+             "time": {"kind": "fixed", "active_s": 120, "wait_s": 1200}},
+        ]}],
+    })
+}
+
+/// La plaque, plus une façon vapeur en gros bouquets.
+fn plaque_et_vapeur() -> Value {
+    let mut recipe = plaque();
+    let mut vapeur = recipe["variants"][0].clone();
+    vapeur["label"] = json!("Vapeur");
+    vapeur["phases"][0]["time"]["cuts"][0]["cut"] = json!("rough");
+    recipe["variants"].as_array_mut().unwrap().push(vapeur);
+    recipe
+}
+
+/// Lentilles et carottes au Cookeo, 1,5 l d'eau.
+fn lentilles() -> Value {
+    json!({
+        "title": "Lentilles carottes",
+        "ingredients": [
+            {"ingredient": "lentil", "qty": 80, "unit": "g", "role": "starch"},
+            {"ingredient": "carrot", "qty": 100, "unit": "g", "role": "veg"},
+        ],
+        "variants": [{"label": "Cookeo", "equipment": ["cookeo_6l"], "active_min": 10, "total_min": 30, "phases": [
+            {"title": "Cuire", "text": "Tout dans la cuve, 1,5 l d'eau, 15 min sous pression.",
+             "time": {"kind": "batch", "vessel": "cookeo_6l", "use": "fill",
+                      "ingredients": ["lentil", "carrot"], "liquid_ml": 1500, "active_s": 120, "wait_s": 900}},
+        ]}],
+    })
+}
+
+/// Brocoli surgelé au référentiel, et le remplacement « brocoli → brocoli surgelé » (saisi par l'admin).
+async fn frozen_broccoli(app: &TestApp) -> String {
+    let mut admin = app.browser();
+    admin.login(ADMIN).await;
+    let created = admin
+        .post(
+            "/api/v1/ingredients",
+            json!({"name": "Brocoli surgelé", "aisle": "frozen", "default_unit": "g", "default_state": "frozen"}),
+        )
+        .await;
+    assert!(created.status.is_success(), "{}", created.text);
+    let code = created.json["code"].as_str().unwrap().to_owned();
+    let created = admin
+        .post(
+            "/api/v1/community/substitutions",
+            json!({"ingredient": "broccoli", "substitute": code, "substitute_state": "frozen", "factor": 1}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    created.json["id"].as_str().unwrap().to_owned()
+}
+
+fn warnings_of(menu: &Value, kind: &str) -> Vec<Value> {
+    menu["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == kind)
+        .cloned()
+        .collect()
+}
+
+fn kinds(warning: &Value) -> Vec<String> {
+    warning["fixes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Lundi 15 min, le dimanche (la veille) sans limite.
+const MONDAY_15: [Option<i16>; 7] = [
+    Some(15),
+    Some(15),
+    Some(15),
+    Some(15),
+    Some(15),
+    Some(15),
+    None,
+];
+
+#[sqlx::test]
+async fn pret_a_cuire_propose(db: PgPool) {
+    let app = admin_app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    let substitution = frozen_broccoli(&app).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!(MONDAY_15)).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let warnings = warnings_of(&read, "too_long");
+    assert_eq!(warnings.len(), 1, "{read}");
+    assert_eq!(kinds(&warnings[0]), ["ready_made", "day_before"]);
+    let fix = &warnings[0]["fixes"][0];
+    assert_eq!(fix["slot"], read["slots"][0]["id"]);
+    assert_eq!(fix["substitution"], substitution.as_str());
+    assert!(
+        fix["saved_min"].as_i64().unwrap() >= active(&read["slots"][0]) - 15,
+        "{fix}"
+    );
+    let text = fix["text"].as_str().unwrap();
+    assert!(text.starts_with("Brocoli surgelé : − "), "{text}");
+}
+
+#[sqlx::test]
+async fn deja_coche_pas_propose(db: PgPool) {
+    let app = admin_app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    frozen_broccoli(&app).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!(MONDAY_15)).await;
+    menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let list = alice
+        .get(&format!("/api/v1/households/{home}/menus/{WEEK}/shopping"))
+        .await
+        .json;
+    let broccoli = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["ingredient"] == "broccoli")
+        .unwrap()
+        .clone();
+    let op = json!({"op_id": Uuid::now_v7(), "at": "2026-12-20T10:00:00Z", "week_start": WEEK,
+                    "kind": "check", "key": broccoli["key"]});
+    alice
+        .post(
+            &format!("/api/v1/households/{home}/shopping/ops"),
+            json!({"ops": [op]}),
+        )
+        .await;
+    let read = alice
+        .get(&format!("/api/v1/households/{home}/menus/{WEEK}"))
+        .await
+        .json;
+    let warnings = warnings_of(&read, "too_long");
+    assert_eq!(
+        kinds(&warnings[0]),
+        ["day_before"],
+        "on ne jette pas ce qui est acheté"
+    );
+}
+
+#[sqlx::test]
+async fn veille_propose(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!(MONDAY_15)).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let warnings = warnings_of(&read, "too_long");
+    assert_eq!(kinds(&warnings[0]), ["day_before"]);
+    let saved = warnings[0]["fixes"][0]["saved_min"].as_i64().unwrap();
+    assert_eq!(
+        saved,
+        read["slots"][0]["timing"]["prep_min"].as_i64().unwrap()
+    );
+
+    // La veille n'a pas la place : rien à proposer.
+    set_limits(&mut alice, home, json!([15, 15, 15, 15, 15, 15, 15])).await;
+    let read = alice
+        .get(&format!("/api/v1/households/{home}/menus/{WEEK}"))
+        .await
+        .json;
+    let warnings = warnings_of(&read, "too_long");
+    assert!(kinds(&warnings[0]).is_empty(), "{warnings:?}");
+}
+
+#[sqlx::test]
+async fn autre_variante_proposee(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "plaque", plaque_et_vapeur()).await;
+    set_limits(&mut alice, home, json!([15, 15, 15, 15, 15, 15, 15])).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let warnings = warnings_of(&read, "too_long");
+    assert_eq!(kinds(&warnings[0]), ["other_variant"], "{warnings:?}");
+    let fix = &warnings[0]["fixes"][0];
+    assert_eq!(fix["variant"], "Vapeur");
+    assert!(fix["active_min"].as_i64().unwrap() <= 15, "{fix}");
+}
+
+#[sqlx::test]
+async fn cookeo_trop_plein_solutions_lot_f(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "lentilles", lentilles()).await;
+    let read = menu(&mut alice, home, &[(WEEK, "lentilles")]).await;
+    let warnings = warnings_of(&read, "capacity");
+    assert_eq!(warnings.len(), 1, "{read}");
+    let message = warnings[0]["message"].as_str().unwrap();
+    assert!(message.contains("Cookeo trop plein"), "{message}");
+    let kinds = kinds(&warnings[0]);
+    assert_eq!(kinds[0], "side_cooking", "{kinds:?}");
+    assert!(kinds.contains(&"two_batches".to_owned()), "{kinds:?}");
+    let two = warnings[0]["fixes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "two_batches")
+        .unwrap()
+        .clone();
+    assert!(two["added_min"].as_i64().unwrap() > 0, "{two}");
+}
+
+#[sqlx::test]
+async fn rien_ne_suffit_pas_de_solution(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!([5, 5, 5, 5, 5, 5, 5])).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let warnings = warnings_of(&read, "too_long");
+    assert_eq!(warnings.len(), 1);
+    assert!(kinds(&warnings[0]).is_empty(), "{warnings:?}");
+}
+
+async fn apply_fix(alice: &mut Browser, home: Uuid, fix: &Value, undo: bool) -> common::Response {
+    let slot = fix["slot"].as_str().unwrap();
+    alice
+        .post(
+            &format!("/api/v1/households/{home}/menus/{WEEK}/slots/{slot}/fix"),
+            json!({"fix": fix, "undo": undo}),
+        )
+        .await
+}
+
+#[sqlx::test]
+async fn appliquer_pret_a_cuire_change_la_liste(db: PgPool) {
+    let app = admin_app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    let substitution = frozen_broccoli(&app).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!(MONDAY_15)).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let fix = warnings_of(&read, "too_long")[0]["fixes"][0].clone();
+    let response = apply_fix(&mut alice, home, &fix, false).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    assert!(
+        warnings_of(&response.json, "too_long").is_empty(),
+        "{}",
+        response.text
+    );
+    assert_eq!(response.json["slots"][0]["note"], fix["text"]);
+
+    let list = alice
+        .get(&format!("/api/v1/households/{home}/menus/{WEEK}/shopping"))
+        .await
+        .json;
+    let item = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["replaces"]["ingredient"] == "broccoli")
+        .unwrap_or_else(|| panic!("{list}"))
+        .clone();
+    assert_eq!(item["substitution"], substitution.as_str());
+}
+
+#[sqlx::test]
+async fn appliquer_veille_deplace_la_decoupe(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!(MONDAY_15)).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let prep = read["slots"][0]["timing"]["prep_min"].clone();
+    let fix = warnings_of(&read, "too_long")[0]["fixes"][0].clone();
+    let response = apply_fix(&mut alice, home, &fix, false).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    let slot = &response.json["slots"][0];
+    assert_eq!(slot["prep_ahead"], true);
+    assert_eq!(slot["timing"]["eve_active_min"], prep);
+    assert!(warnings_of(&response.json, "too_long").is_empty());
+}
+
+#[sqlx::test]
+async fn solution_annulee(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "plaque", plaque()).await;
+    set_limits(&mut alice, home, json!(MONDAY_15)).await;
+    let read = menu(&mut alice, home, &[(WEEK, "plaque")]).await;
+    let fix = warnings_of(&read, "too_long")[0]["fixes"][0].clone();
+    apply_fix(&mut alice, home, &fix, false).await;
+    let response = apply_fix(&mut alice, home, &fix, true).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    let slot = &response.json["slots"][0];
+    assert_eq!(slot["prep_ahead"], false);
+    assert_eq!(slot["note"], Value::Null);
+    assert_eq!(warnings_of(&response.json, "too_long").len(), 1);
+}
+
+#[sqlx::test]
+async fn note_ecrite(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 8).await;
+    put_recipe(&mut alice, home, "lentilles", lentilles()).await;
+    let read = menu(&mut alice, home, &[(WEEK, "lentilles")]).await;
+    let fixes = warnings_of(&read, "capacity")[0]["fixes"].clone();
+    let two = fixes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "two_batches")
+        .unwrap()
+        .clone();
+    let response = apply_fix(&mut alice, home, &two, false).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    assert_eq!(response.json["slots"][0]["note"], two["text"]);
+    // Un autre membre du foyer en lecture seule ne l'applique pas : il faut le droit d'écrire le menu.
+    let fake = json!({"kind": "two_batches", "slot": Uuid::now_v7(), "text": "x"});
+    let response = apply_fix(&mut alice, home, &fake, false).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+}

@@ -4,6 +4,7 @@
 
 pub mod book;
 pub mod compute;
+pub mod fixes;
 pub mod rates;
 
 use std::collections::HashSet;
@@ -178,6 +179,8 @@ pub struct FillRule {
     pub max_fill_l: f64,
     /// Plafond quand un ingrédient gonfle.
     pub max_fill_swelling_l: f64,
+    /// Liquide minimal d'une cuisson sous pression.
+    pub min_liquid_ml: Option<f64>,
 }
 
 /// Fournées d'un récipient.
@@ -188,6 +191,12 @@ pub struct BatchCount {
     #[schema(rename = "use")]
     pub use_: Use,
     pub count: i32,
+    /// Cuve (Cookeo, Thermomix) : litres à y mettre, ingrédients (masse × 1,15) et liquide.
+    pub fill_l: Option<f32>,
+    /// Cuve : son plafond pour ce contenu (plus bas quand un ingrédient gonfle).
+    pub max_fill_l: Option<f32>,
+    /// Cuve : liquide qui manque pour atteindre le minimum de l'appareil.
+    pub liquid_missing_ml: Option<i32>,
 }
 
 /// Temps d'une variante pour des portions données.
