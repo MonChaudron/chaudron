@@ -69,7 +69,7 @@ impl Portions {
         }
     }
 
-    fn uniform(factor: f32) -> Self {
+    pub(crate) fn uniform(factor: f32) -> Self {
         Self {
             protein: factor,
             starch: factor,

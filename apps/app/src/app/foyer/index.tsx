@@ -1,6 +1,7 @@
 import { errorMessage, type HouseholdUser, type MemberKind } from '@chaudron/api';
 import {
   equipment as equipmentLabels,
+  fillLimits,
   formatTotal,
   label,
   memberKinds,
@@ -8,6 +9,7 @@ import {
   presenceSummary,
   roles,
   space,
+  weekdayLimitText,
 } from '@chaudron/domain';
 import { Redirect, Stack as Router, useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -131,6 +133,8 @@ function Household({ id, me, onLeft }: { id: string; me: string; onLeft: () => P
 
           <Budget householdId={id} cents={data.weekly_budget_cents ?? null} owner={owner} onChanged={household.reload} />
 
+          <EveningTime householdId={id} limits={data.active_max_min ?? null} owner={owner} onChanged={household.reload} />
+
           <Accounts
             householdId={id}
             users={data.users}
@@ -181,6 +185,59 @@ function Budget({ householdId, cents, owner, onChanged }: { householdId: string;
       {owner ? (
         <>
           <Field label="Plafond d’une semaine, en euros" hint="Vide : pas de plafond." value={text} onChangeText={setText} keyboardType="number-pad" placeholder="140" />
+          <ErrorText>{error}</ErrorText>
+          <Button label="Enregistrer" busy={busy} disabled={!valid} onPress={() => void save()} />
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
+const dayNames = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+
+/** Le temps actif que le foyer s'accorde chaque soir : la page du menu prévient d'un repas plus long, la veille
+ * comprise. « En semaine » et « Le week-end » remplissent cinq et deux jours d'un coup. */
+function EveningTime({ householdId, limits, owner, onChanged }: { householdId: string; limits: (number | null)[] | null; owner: boolean; onChanged: () => void }) {
+  const [days, setDays] = useState<string[]>(() => Array.from({ length: 7 }, (_, i) => (limits?.[i] == null ? '' : String(limits[i]))));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const valid = days.every((d) => d.trim() === '' || (/^\d{1,3}$/.test(d.trim()) && Number(d) >= 5 && Number(d) <= 240));
+  const fill = (which: 'week' | 'weekend', text: string) => setDays(fillLimits(days, which, text, ''));
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const values = days.map((d) => (d.trim() === '' ? null : Number(d)));
+    const { error: failure } = await api.PATCH('/api/v1/households/{id}', {
+      params: { path: { id: householdId } },
+      body: { active_max_min: values.every((v) => v == null) ? null : values },
+    });
+    setBusy(false);
+    if (failure) setError(errorMessage(failure));
+    else onChanged();
+  };
+  const same = (from: number, to: number) => (days.slice(from, to).every((d) => d === days[from]) ? days[from] : '');
+  return (
+    <Card>
+      <Title level={2}>Temps du soir</Title>
+      <Body tone="muted" size={16}>{weekdayLimitText(limits)}</Body>
+      {owner ? (
+        <>
+          <Row gap={space[3]}>
+            <Field label="En semaine, en minutes" value={same(0, 5)} onChangeText={(t) => fill('week', t)} keyboardType="number-pad" placeholder="30" />
+            <Field label="Le week-end" value={same(5, 7)} onChangeText={(t) => fill('weekend', t)} keyboardType="number-pad" placeholder="60" />
+          </Row>
+          <Row gap={space[2]}>
+            {dayNames.map((name, i) => (
+              <Field
+                key={name}
+                label={name}
+                value={days[i]}
+                onChangeText={(t) => setDays(days.map((d, j) => (j === i ? t : d)))}
+                keyboardType="number-pad"
+              />
+            ))}
+          </Row>
+          <Body tone="muted" size={15}>De 5 à 240 minutes ; vide : sans limite ce soir-là.</Body>
           <ErrorText>{error}</ErrorText>
           <Button label="Enregistrer" busy={busy} disabled={!valid} onPress={() => void save()} />
         </>

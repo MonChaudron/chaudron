@@ -1,5 +1,5 @@
 import type { RecipeSummary } from '@chaudron/api';
-import { equipment as equipmentLabels, formatDuration, label, space, vignetteOf } from '@chaudron/domain';
+import { equipment as equipmentLabels, formatDuration, label, space, timingMinutes, vignetteOf } from '@chaudron/domain';
 import { Redirect, Stack as Router, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
@@ -150,7 +150,9 @@ function RecipeTile({ recipe, wide }: { recipe: RecipeSummary & { others: number
   const router = useRouter();
   const { palette, radius, fonts } = useTheme();
   const variant = recipe.default_variant;
-  const express = variant.active_min <= EXPRESS_MIN;
+  // Le temps calculé (pour quatre, ou pour le repas choisi) quand la recette en a, sinon celui saisi.
+  const active = recipe.timing ? timingMinutes(recipe.timing).active : variant.active_min;
+  const express = recipe.timing ? recipe.timing.express : variant.active_min <= EXPRESS_MIN;
   const tool = variant.equipment.map((code) => label(equipmentLabels, `equipment.${code}`))[0] ?? variant.label;
   const others = recipe.variant_count - 1;
   const look = vignetteOf(recipe.slug, variant.equipment);
@@ -180,7 +182,7 @@ function RecipeTile({ recipe, wide }: { recipe: RecipeSummary & { others: number
       <View style={{ gap: space[2], paddingHorizontal: space[2], flex: 1 }}>
         <DishName title={recipe.title} size={16} lines={3} />
         <Text style={{ fontFamily: fonts.text, fontSize: 14, color: palette.muted }}>
-          {`${formatDuration(variant.active_min)} · ${tool}${others > 0 ? ` · +${others}` : ''}`}
+          {`${formatDuration(active)} · ${tool}${others > 0 ? ` · +${others}` : ''}`}
         </Text>
         <Row gap={space[1]}>
           {express ? <Tag tone="strong" icon="bolt">Express</Tag> : null}

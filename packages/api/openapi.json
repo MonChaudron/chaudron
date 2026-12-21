@@ -5800,6 +5800,27 @@
           }
         }
       },
+      "BatchCount": {
+        "type": "object",
+        "description": "Fournées d'un récipient.",
+        "required": [
+          "vessel",
+          "use",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "use": {
+            "$ref": "#/components/schemas/Use"
+          },
+          "vessel": {
+            "$ref": "#/components/schemas/Vessel"
+          }
+        }
+      },
       "Block": {
         "type": "string",
         "description": "Bloc de la liste.",
@@ -6361,7 +6382,8 @@
         "description": "Ce que coûterait un lot publié, sans rien écrire.",
         "required": [
           "meals",
-          "unknown"
+          "unknown",
+          "timings"
         ],
         "properties": {
           "meals": {
@@ -6370,6 +6392,13 @@
               "$ref": "#/components/schemas/MealPrice"
             },
             "description": "Prix de chaque plat du menu du lot, dans l'ordre du menu."
+          },
+          "timings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MealTiming"
+            },
+            "description": "Temps de chaque plat du menu du lot pour ses portions, dans l'ordre de `meals`."
           },
           "unknown": {
             "type": "array",
@@ -6909,9 +6938,24 @@
           "timezone",
           "locale",
           "role",
-          "users"
+          "users",
+          "prep_pace"
         ],
         "properties": {
+          "active_max_min": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "description": "Temps actif maximal d'un repas, du lundi au dimanche (nul : pas de limite ce jour-là) ; nul : pas de\nréglage."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -6921,6 +6965,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "prep_pace": {
+            "type": "number",
+            "format": "float",
+            "description": "Rythme de découpe du foyer, calculé à partir de ses cuissons mesurées (1 : le barème)."
           },
           "role": {
             "$ref": "#/components/schemas/Role",
@@ -6987,6 +7036,20 @@
       "HouseholdUpdate": {
         "type": "object",
         "properties": {
+          "active_max_min": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "description": "Temps actif maximal d'un repas, sept valeurs du lundi au dimanche (de 5 à 240 min, ou `null` : pas de\nlimite ce jour-là) ; `null` retire le réglage, absent n'y touche pas. Propriétaires seulement."
+          },
           "name": {
             "type": [
               "string",
@@ -7789,6 +7852,38 @@
           }
         }
       },
+      "MealTiming": {
+        "type": "object",
+        "description": "Temps d'un plat du lot.",
+        "required": [
+          "date",
+          "meal",
+          "recipe"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "meal": {
+            "$ref": "#/components/schemas/Meal"
+          },
+          "recipe": {
+            "type": "string"
+          },
+          "timing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Timing",
+                "description": "Nul si la recette ou la variante est inconnue."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Member": {
         "type": "object",
         "required": [
@@ -8011,7 +8106,7 @@
           },
           "express": {
             "type": "boolean",
-            "description": "Variante de 15 minutes actives au plus."
+            "description": "15 minutes actives au plus : calculé pour les portions du créneau quand la variante a des données de temps,\nsinon d'après ses temps saisis."
           },
           "id": {
             "type": "string",
@@ -8102,6 +8197,17 @@
               "$ref": "#/components/schemas/ThawItem"
             },
             "description": "Ingrédients congelés pour ce plat : à sortir la veille."
+          },
+          "timing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Timing",
+                "description": "Temps de la variante pour les portions du créneau ; rempli à la lecture du menu."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "variant": {
             "$ref": "#/components/schemas/SlotVariant"
@@ -9505,6 +9611,17 @@
               "type": "string"
             }
           },
+          "timing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Timing",
+                "description": "Temps de la variante par défaut : pour la tablée du repas demandé (`price_date`, `price_meal`), sinon pour\nquatre portions standard."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "title": {
             "type": "string"
           },
@@ -10786,6 +10903,68 @@
           }
         }
       },
+      "Timing": {
+        "type": "object",
+        "description": "Temps d'une variante pour des portions données.",
+        "required": [
+          "active_min",
+          "total_min",
+          "prep_min",
+          "eve_active_min",
+          "express",
+          "batches",
+          "source",
+          "complete"
+        ],
+        "properties": {
+          "active_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minutes les mains occupées, le jour même."
+          },
+          "batches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchCount"
+            },
+            "description": "Fournées de chaque cuisson qui en demande plusieurs, ou une seule."
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "Faux quand une masse manquait (ligne « au goût », pièce sans poids) : le temps est sous-estimé."
+          },
+          "eve_active_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minutes actives des phases faites à l'avance (la veille)."
+          },
+          "express": {
+            "type": "boolean",
+            "description": "15 minutes actives au plus."
+          },
+          "prep_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Dont la découpe."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TimingSource"
+          },
+          "total_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minutes du début au service, boîtes comprises."
+          }
+        }
+      },
+      "TimingSource": {
+        "type": "string",
+        "description": "D'où vient le temps d'une variante.",
+        "enum": [
+          "computed",
+          "entered"
+        ]
+      },
       "TokenInfo": {
         "type": "object",
         "description": "Ce que vaut le jeton appelant.",
@@ -11020,6 +11199,17 @@
             "items": {
               "$ref": "#/components/schemas/Phase"
             }
+          },
+          "timing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Timing",
+                "description": "Temps pour quatre portions standard (calculé quand la variante a des données de temps) ; rempli à la\nlecture de la recette."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "total_min": {
             "type": "integer",
@@ -11290,7 +11480,8 @@
           "overlap",
           "unknown_variant",
           "freshness",
-          "budget"
+          "budget",
+          "too_long"
         ]
       },
       "WeekPrice": {

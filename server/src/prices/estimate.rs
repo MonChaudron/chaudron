@@ -19,6 +19,7 @@ use crate::{
     recipes::Lot,
     shopping::{self, LineRow, SlotLines},
     text::{code, search_key},
+    timing::{Timing, book::Book},
     types::{Aisle, IngredientState, Meal, PortionRole, Unit, text_enum},
 };
 
@@ -341,6 +342,19 @@ pub struct Estimate {
     pub week: Option<WeekPrice>,
     /// Codes d'ingrédients ni dans le référentiel ni dans le lot (leurs lignes ne sont pas chiffrées).
     pub unknown: Vec<String>,
+    /// Temps de chaque plat du menu du lot pour ses portions, dans l'ordre de `meals`.
+    pub timings: Vec<MealTiming>,
+}
+
+/// Temps d'un plat du lot.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MealTiming {
+    #[schema(value_type = String, format = Date)]
+    pub date: Day,
+    pub meal: Meal,
+    pub recipe: String,
+    /// Nul si la recette ou la variante est inconnue.
+    pub timing: Option<Timing>,
 }
 
 /// Un ingrédient du lot ou du référentiel, pour faire les lignes.
@@ -454,6 +468,7 @@ pub(crate) async fn estimate_lot(
             meals: Vec::new(),
             week: None,
             unknown: Vec::new(),
+            timings: Vec::new(),
         });
     };
 
@@ -513,9 +528,26 @@ pub(crate) async fn estimate_lot(
         lines.entry(line.slug.clone()).or_default().push(line);
     }
 
+    // Les temps : recettes du foyer ou de la communauté, puis celles du lot par-dessus.
+    let mut timebook = Book::load(db, household_id, &elsewhere).await?;
+    timebook.load_ingredients(db, &codes).await?;
+    for ingredient in &lot.ingredients {
+        timebook.add_ingredient(ingredient);
+    }
+    let default_states: HashMap<String, IngredientState> = known
+        .iter()
+        .map(|(code, k)| (code.clone(), k.default_state))
+        .collect();
+    for recipe in &lot.recipes {
+        if let Some(slug) = &recipe.slug {
+            timebook.add_recipe(slug, recipe, &default_states);
+        }
+    }
+
     // Les repas, aux portions que leur donnerait la publication, dans l'ordre du menu publié.
     let members = members::load(db, household_id, None).await?;
     let mut slots = Vec::with_capacity(menu.slots.len());
+    let mut timings = Vec::with_capacity(menu.slots.len());
     for slot in &menu.slots {
         let Some(title) = titles.get(&slot.recipe) else {
             return Err(crate::error::ApiError::invalid(format!(
@@ -533,6 +565,12 @@ pub(crate) async fn estimate_lot(
             diners,
             boxes,
         );
+        timings.push(MealTiming {
+            date: slot.date,
+            meal: slot.meal,
+            recipe: slot.recipe.clone(),
+            timing: timebook.timing(&slot.recipe, slot.variant.as_deref(), &scale, b, None),
+        });
         slots.push(SlotLines {
             date: slot.date,
             meal: slot.meal,
@@ -544,6 +582,7 @@ pub(crate) async fn estimate_lot(
         });
     }
     slots.sort_by_key(|s| (s.date, s.meal == Meal::Dinner));
+    timings.sort_by_key(|t| (t.date, t.meal == Meal::Dinner));
 
     let ids: Vec<Uuid> = slots
         .iter()
@@ -571,5 +610,6 @@ pub(crate) async fn estimate_lot(
         meals: slots.iter().map(|s| meal_price(s, &book)).collect(),
         week,
         unknown,
+        timings,
     })
 }

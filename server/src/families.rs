@@ -333,7 +333,7 @@ pub async fn join_family(
     }
     join(&mut tx, recipe_id, with).await?;
     tx.commit().await?;
-    Ok(Json(recipes::load_by_id(&state.db, id, recipe_id).await?))
+    Ok(Json(recipes::load_timed(&state.db, id, recipe_id).await?))
 }
 
 /// Sort la recette de sa famille.

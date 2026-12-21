@@ -14,6 +14,8 @@ import {
   slotEaters,
   space,
   splitTitle,
+  timingMinutes,
+  timingText,
   todayIso,
   variantDelta,
   vignetteOf,
@@ -167,6 +169,7 @@ function Variants({ recipe, variant, base, onChoose }: { recipe: Recipe; variant
   const { palette, fonts, weights } = useTheme();
   const tools = variant.equipment.map((code) => label(equipmentLabels, `equipment.${code}`));
   const missing = variant.missing_equipment.map((code) => label(equipmentLabels, `equipment.${code}`));
+  const minutes = variant.timing ? timingMinutes(variant.timing) : { active: variant.active_min, total: variant.total_min };
   return (
     <Card>
       {recipe.variants.length > 1 ? (
@@ -183,8 +186,8 @@ function Variants({ recipe, variant, base, onChoose }: { recipe: Recipe; variant
         </View>
       ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: space[5], rowGap: space[2] }}>
-        <Figure value={formatDuration(variant.active_min)} caption="actives" />
-        <Figure value={formatDuration(variant.total_min)} caption="en tout" />
+        <Figure value={formatDuration(minutes.active)} caption={variant.timing?.source === 'computed' ? 'actives pour 4' : 'actives'} />
+        <Figure value={formatDuration(minutes.total)} caption="en tout" />
         <Figure value={String(variant.vessels)} caption={variant.vessels > 1 ? 'récipients' : 'récipient'} />
         {variant.id !== base.id ? (
           <Text style={{ fontFamily: fonts.text, fontWeight: weights.medium, fontSize: 17, color: palette.link }}>
@@ -218,6 +221,7 @@ function Planned({ slot, warnings }: { slot: MenuSlot; warnings: Warning[] }) {
     <Card>
       <Title level={2}>{`${dayLabel(slot.date, todayIso())} ${mealLabels[slot.meal]}`}</Title>
       <Body tone="muted" size={16}>{servingsLabel(slot)}</Body>
+      {slot.timing ? <Body tone="muted" size={16}>{`Pour ce repas : ${timingText(slot.timing)}`}</Body> : null}
       <SlotBadges slot={slot} />
       {slot.note ? <Body size={16}>{slot.note}</Body> : null}
       <Warnings warnings={warnings} />

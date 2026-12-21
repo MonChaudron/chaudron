@@ -562,7 +562,7 @@ pub async fn copy_recipe(
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
-        Json(recipes::load_by_id(&state.db, id, saved.id).await?),
+        Json(recipes::load_timed(&state.db, id, saved.id).await?),
     ))
 }
 
@@ -779,7 +779,7 @@ pub async fn take_upstream(
             .await?;
     }
     tx.commit().await?;
-    Ok(Json(recipes::load_by_id(&state.db, id, copy_id).await?))
+    Ok(Json(recipes::load_timed(&state.db, id, copy_id).await?))
 }
 
 /// Un mot pour l'admin, avec les changements d'une copie.

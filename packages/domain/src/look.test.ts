@@ -65,3 +65,9 @@ test('avertissements regroupés, sans la date du repas', () => {
   );
   assert.equal(withoutMeal('Rien à retirer.'), 'Rien à retirer.');
 });
+
+test('avertissements : un soir trop long garde sa date (la veille compte)', () => {
+  assert.deepEqual(notices([{ kind: 'too_long', message: 'lundi 21 décembre : 25 min actives (dont 20 min pour le lendemain), 15 prévues.' }]), [
+    { tone: 'warn', icon: 'time', text: 'Lundi 21 décembre : 25 min actives (dont 20 min pour le lendemain), 15 prévues.' },
+  ]);
+});

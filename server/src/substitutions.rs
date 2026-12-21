@@ -509,7 +509,7 @@ pub async fn set_rule(
     .bind(&note)
     .execute(&mut *conn)
     .await?;
-    Ok(Json(recipes::load_by_id(&state.db, id, recipe_id).await?))
+    Ok(Json(recipes::load_timed(&state.db, id, recipe_id).await?))
 }
 
 /// La recette revient à ce que dit le remplacement.

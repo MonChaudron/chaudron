@@ -82,7 +82,7 @@ export interface WarningLike {
 /** Un avertissement à l'écran : une ligne. `alert` (allergie) en rouge, le reste en ambre. */
 export interface Notice {
   tone: 'alert' | 'warn';
-  icon: 'allergy' | 'dislike' | 'fresh' | 'info';
+  icon: 'allergy' | 'dislike' | 'fresh' | 'info' | 'time';
   text: string;
 }
 
@@ -114,6 +114,9 @@ export function notices(warnings: WarningLike[]): Notice[] {
     } else if (w.kind === 'freshness' && w.ingredient_name) {
       const name = w.ingredient_name.toLowerCase();
       if (!fresh.includes(name)) fresh.push(name);
+    } else if (w.kind === 'too_long') {
+      // La date reste : le temps de la veille compte pour un autre soir que celui du plat.
+      out.push({ tone: 'warn', icon: 'time', text: w.message.replace(/^./, (c) => c.toUpperCase()) });
     } else {
       out.push({ tone: 'warn', icon: 'info', text: withoutMeal(w.message) });
     }

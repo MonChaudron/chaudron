@@ -1537,6 +1537,13 @@ export interface components {
             /** @description Où envoyer le navigateur : l'adresse de retour, avec le code et `state`. */
             redirect_to: string;
         };
+        /** @description Fournées d'un récipient. */
+        BatchCount: {
+            /** Format: int32 */
+            count: number;
+            use: components["schemas"]["Use"];
+            vessel: components["schemas"]["Vessel"];
+        };
         /**
          * @description Bloc de la liste.
          * @enum {string}
@@ -1750,6 +1757,8 @@ export interface components {
         Estimate: {
             /** @description Prix de chaque plat du menu du lot, dans l'ordre du menu. */
             meals: components["schemas"]["MealPrice"][];
+            /** @description Temps de chaque plat du menu du lot pour ses portions, dans l'ordre de `meals`. */
+            timings: components["schemas"]["MealTiming"][];
             /** @description Codes d'ingrédients ni dans le référentiel ni dans le lot (leurs lignes ne sont pas chiffrées). */
             unknown: string[];
             week?: components["schemas"]["WeekPrice"] | null;
@@ -1935,10 +1944,20 @@ export interface components {
         };
         /** @description Foyer et ses comptes. */
         Household: {
+            /**
+             * @description Temps actif maximal d'un repas, du lundi au dimanche (nul : pas de limite ce jour-là) ; nul : pas de
+             *     réglage.
+             */
+            active_max_min?: (number | null)[] | null;
             /** Format: uuid */
             id: string;
             locale: string;
             name: string;
+            /**
+             * Format: float
+             * @description Rythme de découpe du foyer, calculé à partir de ses cuissons mesurées (1 : le barème).
+             */
+            prep_pace: number;
             /** @description Mon rôle dans ce foyer. */
             role: components["schemas"]["Role"];
             timezone: string;
@@ -1964,6 +1983,11 @@ export interface components {
             role: components["schemas"]["Role"];
         };
         HouseholdUpdate: {
+            /**
+             * @description Temps actif maximal d'un repas, sept valeurs du lundi au dimanche (de 5 à 240 min, ou `null` : pas de
+             *     limite ce jour-là) ; `null` retire le réglage, absent n'y touche pas. Propriétaires seulement.
+             */
+            active_max_min?: (number | null)[] | null;
             name?: string | null;
             timezone?: string | null;
             /**
@@ -2253,6 +2277,14 @@ export interface components {
             recipe: string;
             title: string;
         };
+        /** @description Temps d'un plat du lot. */
+        MealTiming: {
+            /** Format: date */
+            date: string;
+            meal: components["schemas"]["Meal"];
+            recipe: string;
+            timing?: components["schemas"]["Timing"] | null;
+        };
         Member: {
             diet: components["schemas"]["Diet"];
             exclusions: components["schemas"]["Exclusion"][];
@@ -2317,7 +2349,10 @@ export interface components {
             diners_fixed: boolean;
             /** @description Les membres dont le barème fait `scale`. */
             eaters: components["schemas"]["SlotEater"][];
-            /** @description Variante de 15 minutes actives au plus. */
+            /**
+             * @description 15 minutes actives au plus : calculé pour les portions du créneau quand la variante a des données de temps,
+             *     sinon d'après ses temps saisis.
+             */
             express: boolean;
             /** Format: uuid */
             id: string;
@@ -2357,6 +2392,7 @@ export interface components {
             servings: number;
             /** @description Ingrédients congelés pour ce plat : à sortir la veille. */
             thaw: components["schemas"]["ThawItem"][];
+            timing?: components["schemas"]["Timing"] | null;
             variant: components["schemas"]["SlotVariant"];
             /**
              * Format: date
@@ -2823,6 +2859,7 @@ export interface components {
             season_months: number[];
             slug: string;
             tags: string[];
+            timing?: components["schemas"]["Timing"] | null;
             title: string;
             /** Format: int64 */
             variant_count: number;
@@ -3268,6 +3305,41 @@ export interface components {
             ingredient: string;
             name: string;
         };
+        /** @description Temps d'une variante pour des portions données. */
+        Timing: {
+            /**
+             * Format: int32
+             * @description Minutes les mains occupées, le jour même.
+             */
+            active_min: number;
+            /** @description Fournées de chaque cuisson qui en demande plusieurs, ou une seule. */
+            batches: components["schemas"]["BatchCount"][];
+            /** @description Faux quand une masse manquait (ligne « au goût », pièce sans poids) : le temps est sous-estimé. */
+            complete: boolean;
+            /**
+             * Format: int32
+             * @description Minutes actives des phases faites à l'avance (la veille).
+             */
+            eve_active_min: number;
+            /** @description 15 minutes actives au plus. */
+            express: boolean;
+            /**
+             * Format: int32
+             * @description Dont la découpe.
+             */
+            prep_min: number;
+            source: components["schemas"]["TimingSource"];
+            /**
+             * Format: int32
+             * @description Minutes du début au service, boîtes comprises.
+             */
+            total_min: number;
+        };
+        /**
+         * @description D'où vient le temps d'une variante.
+         * @enum {string}
+         */
+        TimingSource: "computed" | "entered";
         /** @description Ce que vaut le jeton appelant. */
         TokenInfo: {
             /** Format: uuid */
@@ -3353,6 +3425,7 @@ export interface components {
             /** @description Équipements de la variante que le foyer n'a pas. */
             missing_equipment: string[];
             phases: components["schemas"]["Phase"][];
+            timing?: components["schemas"]["Timing"] | null;
             /** Format: int32 */
             total_min: number;
             /** Format: int32 */
@@ -3448,7 +3521,7 @@ export interface components {
          * @description Nature d'un avertissement.
          * @enum {string}
          */
-        WarningKind: "equipment_conflict" | "missing_equipment" | "exclusion" | "lunch_without_boxes" | "overlap" | "unknown_variant" | "freshness" | "budget";
+        WarningKind: "equipment_conflict" | "missing_equipment" | "exclusion" | "lunch_without_boxes" | "overlap" | "unknown_variant" | "freshness" | "budget" | "too_long";
         /** @description Prix estimé d'une semaine de courses. */
         WeekPrice: {
             /**
