@@ -30,6 +30,9 @@ use crate::{
 /// Au-delà, la cuisson est finie : on ne propose plus de la reprendre.
 const ACTIVE_HOURS: i32 = 6;
 
+/// Le journal des avances (`cooking_marks`) garde 90 jours.
+const MARKS_DAYS: i32 = 90;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -455,6 +458,23 @@ pub async fn put_cooking(
     let slot = slot(&state.db, id, body.date, body.meal, recipe_id).await?;
     let variant = variant_of(&recipe, body.variant.as_deref(), slot.as_ref());
     let (phase, step, ..) = clamp(&recipe, &variant, body.mode, body.phase, body.step);
+    let mut tx = state.db.begin().await?;
+    // Position précédente de la même cuisson : une avance se note dans le journal, pas un simple rappel.
+    let before: Option<(i16, Option<i16>)> = sqlx::query_as(
+        "SELECT phase, step FROM cooking_sessions
+         WHERE household_id = $1 AND recipe_id = $2 AND variant_label = $3
+           AND date IS NOT DISTINCT FROM $4 AND meal IS NOT DISTINCT FROM $5
+           AND updated_at > now() - make_interval(hours => $6)
+         FOR UPDATE",
+    )
+    .bind(id)
+    .bind(recipe_id)
+    .bind(&variant)
+    .bind(body.date.map(|d| d.0))
+    .bind(body.meal.map(Meal::as_str))
+    .bind(ACTIVE_HOURS)
+    .fetch_optional(&mut *tx)
+    .await?;
     let row: CookingRow = sqlx::query_as(
         "WITH saved AS (
              INSERT INTO cooking_sessions (household_id, recipe_id, variant_label, date, meal, mode, phase, step)
@@ -484,8 +504,31 @@ pub async fn put_cooking(
     .bind(phase)
     .bind(step)
     .bind(ACTIVE_HOURS)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+    if before != Some((phase, step)) {
+        sqlx::query(
+            "INSERT INTO cooking_marks (household_id, recipe_id, variant_label, date, meal, phase, step)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(recipe_id)
+        .bind(&variant)
+        .bind(body.date.map(|d| d.0))
+        .bind(body.meal.map(Meal::as_str))
+        .bind(phase)
+        .bind(step)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM cooking_marks WHERE household_id = $1 AND at < now() - make_interval(days => $2)",
+        )
+        .bind(id)
+        .bind(MARKS_DAYS)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     let cooking = view(&state.db, id, row).await?;
     state.notify(id, "cooking", None, None);
     Ok(Json(cooking))

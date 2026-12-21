@@ -20,6 +20,7 @@ use crate::{
     error::{ApiError, ApiResult, ErrorBody},
     prices::{self, PriceLink, UnitPrice},
     text::{code, like_patterns, search_key},
+    timing::{self, IngredientPrep},
     types::{Aisle, IngredientState, Scope, Unit},
     validate,
 };
@@ -69,6 +70,8 @@ pub struct Ingredient {
     pub price_links: Vec<PriceLink>,
     /// Prix moyens estimés, par forme d'achat.
     pub prices: Vec<UnitPrice>,
+    /// Barème de découpe, pour le temps de préparation.
+    pub prep: IngredientPrep,
 }
 
 #[derive(FromRow)]
@@ -86,6 +89,10 @@ struct IngredientRow {
     piece_g: Option<f32>,
     density: Option<f32>,
     cooked_ratio: Option<f32>,
+    trim_s_per_kg: Option<f32>,
+    prep_s_per_piece: Option<f32>,
+    hardness: Option<f32>,
+    swells: bool,
 }
 
 #[derive(FromRow)]
@@ -100,7 +107,8 @@ struct FoodLinkRow {
 /// Ingrédients (tous, ou un seul), avec leurs lignes Ciqual.
 async fn load(db: &PgPool, only: Option<Uuid>) -> ApiResult<Vec<Ingredient>> {
     let rows: Vec<IngredientRow> = sqlx::query_as(
-        "SELECT id, code, name, aisle, default_unit, default_state, keeps_days, piece_g, density, cooked_ratio
+        "SELECT id, code, name, aisle, default_unit, default_state, keeps_days, piece_g, density, cooked_ratio,
+                trim_s_per_kg, prep_s_per_piece, hardness, swells
          FROM ingredients
          WHERE $1::uuid IS NULL OR id = $1 ORDER BY search_key",
     )
@@ -134,6 +142,12 @@ async fn load(db: &PgPool, only: Option<Uuid>) -> ApiResult<Vec<Ingredient>> {
             piece_g: r.piece_g,
             density: r.density,
             cooked_ratio: r.cooked_ratio,
+            prep: IngredientPrep {
+                trim_s_per_kg: r.trim_s_per_kg,
+                prep_s_per_piece: r.prep_s_per_piece,
+                hardness: r.hardness,
+                swells: r.swells,
+            },
             foods: links
                 .iter()
                 .filter(|l| l.ingredient_id == r.id)
@@ -208,6 +222,9 @@ pub struct NewIngredient {
     /// connu sans jamais les remplacer.
     #[serde(default)]
     pub price_links: Vec<PriceLink>,
+    /// Barème de découpe ; dans un lot, complète celui d'un ingrédient connu sans le remplacer.
+    #[serde(default)]
+    pub prep: IngredientPrep,
 }
 
 impl NewIngredient {
@@ -226,7 +243,7 @@ impl NewIngredient {
         if !self.price_links.iter().all(|l| states.insert(l.state)) {
             return Err(ApiError::invalid("Un seul rattachement de prix par état."));
         }
-        Ok(())
+        self.prep.check()
     }
 }
 
@@ -322,6 +339,7 @@ pub async fn insert(conn: &mut PgConnection, body: &NewIngredient) -> ApiResult<
     )
     .await?;
     prices::complete_links(&mut *conn, id, &body.price_links).await?;
+    timing::complete_prep(&mut *conn, id, &body.prep).await?;
     Ok(id)
 }
 

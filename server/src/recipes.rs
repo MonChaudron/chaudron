@@ -40,6 +40,7 @@ use crate::{
     },
     substitutions::{self, RecipeSubstitution},
     text::{code, like_patterns, search_key},
+    timing::{self, StepTime},
     types::{Grade, IngredientState, Meal, PortionRole, Scope, Unit},
 };
 
@@ -160,6 +161,9 @@ pub struct StepInput {
     #[serde(default)]
     #[schema(value_type = Object)]
     pub params: Option<Value>,
+    /// Comment son temps grandit avec les portions (design-temps.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<StepTime>,
 }
 
 /// Phase du mode rapide.
@@ -174,6 +178,9 @@ pub struct PhaseInput {
     /// -1 : la veille.
     #[serde(default)]
     pub day_offset: i16,
+    /// Comment son temps grandit, quand elle n'a pas de gestes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<StepTime>,
     #[serde(default)]
     pub steps: Vec<StepInput>,
 }
@@ -248,6 +255,7 @@ pub struct Step {
     pub equipment: Option<String>,
     #[schema(value_type = Object)]
     pub params: Value,
+    pub time: Option<StepTime>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -258,6 +266,7 @@ pub struct Phase {
     pub spoken_text: Option<String>,
     pub timer_s: Option<i32>,
     pub day_offset: i16,
+    pub time: Option<StepTime>,
     /// Gestes du pas à pas ; vide : le pas à pas montre la phase.
     pub steps: Vec<Step>,
 }
@@ -409,6 +418,7 @@ impl Recipe {
                             spoken_text: p.spoken_text.clone(),
                             timer_s: p.timer_s,
                             day_offset: p.day_offset,
+                            time: p.time.clone(),
                             steps: p
                                 .steps
                                 .iter()
@@ -420,6 +430,7 @@ impl Recipe {
                                     video_url: s.video_url.clone(),
                                     equipment: s.equipment.clone(),
                                     params: Some(s.params.clone()),
+                                    time: s.time.clone(),
                                 })
                                 .collect(),
                         })
@@ -487,6 +498,7 @@ struct PhaseRow {
     spoken_text: Option<String>,
     timer_s: Option<i32>,
     day_offset: i16,
+    time: Option<sqlx::types::Json<StepTime>>,
 }
 
 #[derive(FromRow)]
@@ -499,6 +511,7 @@ struct StepRow {
     video_url: Option<String>,
     equipment_code: Option<String>,
     params: Value,
+    time: Option<sqlx::types::Json<StepTime>>,
 }
 
 /// La recette de ce slug que voit le foyer (la sienne, ou celle de la communauté) : identifiant, et foyer
@@ -566,7 +579,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
     .fetch_all(&mut *conn)
     .await?;
     let phases: Vec<PhaseRow> = sqlx::query_as(
-        "SELECT p.id, p.key, p.variant_id, p.title, p.text, p.spoken_text, p.timer_s, p.day_offset
+        "SELECT p.id, p.key, p.variant_id, p.title, p.text, p.spoken_text, p.timer_s, p.day_offset, p.time
          FROM variant_phases p JOIN recipe_variants v ON v.id = p.variant_id
          WHERE v.recipe_id = $1 ORDER BY p.position",
     )
@@ -574,7 +587,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
     .fetch_all(&mut *conn)
     .await?;
     let steps: Vec<StepRow> = sqlx::query_as(
-        "SELECT s.key, s.phase_id, s.text, s.spoken_text, s.timer_s, s.video_url, s.equipment_code, s.params
+        "SELECT s.key, s.phase_id, s.text, s.spoken_text, s.timer_s, s.video_url, s.equipment_code, s.params, s.time
          FROM variant_steps s JOIN variant_phases p ON p.id = s.phase_id
          JOIN recipe_variants v ON v.id = p.variant_id
          WHERE v.recipe_id = $1 ORDER BY s.position",
@@ -601,6 +614,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
             video_url: s.video_url,
             equipment: s.equipment_code,
             params: s.params,
+            time: s.time.map(|t| t.0),
         });
     }
     let mut phases_by_variant: HashMap<Uuid, Vec<Phase>> = HashMap::new();
@@ -616,6 +630,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
                 spoken_text: p.spoken_text,
                 timer_s: p.timer_s,
                 day_offset: p.day_offset,
+                time: p.time.map(|t| t.0),
             });
     }
     let mut loaded = Recipe {
@@ -733,6 +748,11 @@ fn optional_text(value: Option<&String>) -> Option<String> {
 /// Vérifie la recette (sans la base).
 fn check(input: &RecipeInput) -> ApiResult<()> {
     text_field(&input.title, "Le titre", 120)?;
+    let codes: HashSet<&str> = input
+        .ingredients
+        .iter()
+        .map(|l| l.ingredient.as_str())
+        .collect();
     if input.season_months.iter().any(|m| !(1..=12).contains(m)) {
         return Err(ApiError::invalid("Mois de saison entre 1 et 12."));
     }
@@ -804,6 +824,17 @@ fn check(input: &RecipeInput) -> ApiResult<()> {
                 }
             }
         }
+        let times: Vec<_> = v
+            .phases
+            .iter()
+            .map(|p| {
+                (
+                    p.time.as_ref(),
+                    p.steps.iter().map(|s| s.time.as_ref()).collect(),
+                )
+            })
+            .collect();
+        timing::check_variant(v.label.trim(), &times, &codes)?;
     }
     Ok(())
 }
@@ -1136,8 +1167,8 @@ pub(crate) async fn save(
             let key = keys.assign(phase.key, old.phases.get(&place).copied());
             sqlx::query(
                 "INSERT INTO variant_phases (id, variant_id, position, title, text, spoken_text, timer_s, day_offset,
-                                             key)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                                             key, time)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(phase_id)
             .bind(variant_id)
@@ -1148,6 +1179,7 @@ pub(crate) async fn save(
             .bind(phase.timer_s)
             .bind(phase.day_offset)
             .bind(key)
+            .bind(phase.time.as_ref().map(sqlx::types::Json))
             .execute(&mut *conn)
             .await?;
             for (step_position, step) in phase.steps.iter().enumerate() {
@@ -1155,8 +1187,9 @@ pub(crate) async fn save(
                 let key = keys.assign(step.key, old.steps.get(&place).copied());
                 sqlx::query(
                     "INSERT INTO variant_steps
-                        (id, phase_id, position, text, spoken_text, timer_s, video_url, equipment_code, params, key)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                        (id, phase_id, position, text, spoken_text, timer_s, video_url, equipment_code, params, key,
+                         time)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 )
                 .bind(Uuid::now_v7())
                 .bind(phase_id)
@@ -1168,6 +1201,7 @@ pub(crate) async fn save(
                 .bind(&step.equipment)
                 .bind(step.params.clone().unwrap_or_else(|| Value::Object(Default::default())))
                 .bind(key)
+                .bind(step.time.as_ref().map(sqlx::types::Json))
                 .execute(&mut *conn)
                 .await?;
             }
@@ -1883,6 +1917,7 @@ pub async fn import(
             if prices::complete_links(&mut tx, id, &ingredient.price_links).await? {
                 to_price.push(id);
             }
+            timing::complete_prep(&mut tx, id, &ingredient.prep).await?;
         }
         if existing.is_none() {
             let id = ingredients::insert(&mut tx, ingredient)

@@ -69,3 +69,48 @@ test('rôle par défaut selon le rayon', () => {
   assert.equal(roleForAisle('produce'), 'veg');
   assert.equal(roleForAisle('grocery'), 'other');
 });
+
+const timedRecipe = (extraStep: boolean) => ({
+  slug: 'wok',
+  title: 'Wok',
+  description: '',
+  tags: [],
+  season_months: [],
+  source: null,
+  ingredients: [
+    { ingredient: 'pork', state: 'fresh', qty: 150, unit: 'g', role: 'protein', optional: false, per_batch: false, note: null },
+  ],
+  variants: [
+    {
+      label: 'Wok', equipment: ['hob'], active_min: 15, total_min: 20, vessels: 1, is_default: true,
+      phases: [
+        { title: 'Découper', text: 'Porc en lamelles.', spoken_text: null, timer_s: null, day_offset: 0, time: null,
+          steps: [
+            { text: 'Lamelles.', spoken_text: null, timer_s: null, video_url: null, equipment: null, params: {},
+              time: { kind: 'prep', cuts: [{ ingredient: 'pork', cut: 'fine' }] } },
+            ...(extraStep
+              ? [{ text: 'Ajouté dans l’éditeur.', spoken_text: null, timer_s: null, video_url: null, equipment: null, params: {}, time: null }]
+              : []),
+          ] },
+        { title: 'Wok', text: 'Saisir.', spoken_text: null, timer_s: null, day_offset: 0,
+          time: { kind: 'batch', vessel: 'wok', use: 'sear', ingredients: ['pork'], active_s: 150 }, steps: [] },
+      ],
+    },
+  ],
+} as const);
+
+test('les données de temps restent dans le corps du PUT', () => {
+  const input = recipeToInput(timedRecipe(false));
+  const [cut, wok] = input.variants[0].phases;
+  assert.deepEqual(cut.steps[0].time, { kind: 'prep', cuts: [{ ingredient: 'pork', cut: 'fine' }] });
+  assert.equal('time' in cut, false);
+  assert.deepEqual(wok.time, { kind: 'batch', vessel: 'wok', use: 'sear', ingredients: ['pork'], active_s: 150 });
+});
+
+test('un geste ajouté sans temps retire les temps de la variante, sans bloquer l’enregistrement', () => {
+  const input = recipeToInput(timedRecipe(true));
+  for (const phase of input.variants[0].phases) {
+    assert.equal('time' in phase, false);
+    for (const step of phase.steps) assert.equal('time' in step, false);
+  }
+});

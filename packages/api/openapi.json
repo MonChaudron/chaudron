@@ -6172,6 +6172,43 @@
           "fvl"
         ]
       },
+      "Cut": {
+        "type": "string",
+        "description": "Coupe d'un ingrédient : son temps de base par kilo est dans le barème du code.",
+        "enum": [
+          "rough",
+          "slice",
+          "dice",
+          "fine",
+          "grate",
+          "shape"
+        ]
+      },
+      "CutLine": {
+        "type": "object",
+        "description": "Un ingrédient de la recette et sa coupe.",
+        "required": [
+          "ingredient",
+          "cut"
+        ],
+        "properties": {
+          "cut": {
+            "$ref": "#/components/schemas/Cut"
+          },
+          "ingredient": {
+            "type": "string",
+            "description": "Code de l'ingrédient, présent dans les lignes de la recette."
+          },
+          "shape_g": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Poids d'une pièce formée (une boulette), en grammes ; obligatoire pour `shape`."
+          }
+        }
+      },
       "DailyPct": {
         "type": "object",
         "description": "Part des apports de référence d'un adulte (%), arrondie.",
@@ -7105,7 +7142,8 @@
           "default_state",
           "foods",
           "price_links",
-          "prices"
+          "prices",
+          "prep"
         ],
         "properties": {
           "aisle": {
@@ -7168,6 +7206,10 @@
             "format": "float",
             "description": "Poids d'une pièce, en grammes (un oignon, une gousse d'ail), quand il est connu."
           },
+          "prep": {
+            "$ref": "#/components/schemas/IngredientPrep",
+            "description": "Barème de découpe, pour le temps de préparation."
+          },
           "price_links": {
             "type": "array",
             "items": {
@@ -7206,6 +7248,40 @@
           },
           "state": {
             "$ref": "#/components/schemas/IngredientState"
+          }
+        }
+      },
+      "IngredientPrep": {
+        "type": "object",
+        "description": "Barème d'un ingrédient pour la découpe ; tout est facultatif.",
+        "properties": {
+          "hardness": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Facteur de dureté appliqué à la coupe (courge 1,25 ; oignon 0,8) ; 1 sans."
+          },
+          "prep_s_per_piece": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Découpe complète d'une pièce (un oignon, un poireau), en secondes, quand l'ingrédient se compte en pièces."
+          },
+          "swells": {
+            "type": "boolean",
+            "description": "Gonfle à la cuisson (riz, pâtes, semoule, lentilles, légumes secs) : la cuve se remplit moins."
+          },
+          "trim_s_per_kg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Parage (laver, éplucher, parer), en secondes par kilo."
           }
         }
       },
@@ -8207,6 +8283,10 @@
             "format": "float",
             "description": "Poids d'une pièce, en grammes ; dans un lot, complète un ingrédient connu qui n'en a pas."
           },
+          "prep": {
+            "$ref": "#/components/schemas/IngredientPrep",
+            "description": "Barème de découpe ; dans un lot, complète celui d'un ingrédient connu sans le remplacer."
+          },
           "price_links": {
             "type": "array",
             "items": {
@@ -8561,6 +8641,16 @@
           "text": {
             "type": "string"
           },
+          "time": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StepTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timer_s": {
             "type": [
               "integer",
@@ -8607,6 +8697,17 @@
           },
           "text": {
             "type": "string"
+          },
+          "time": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StepTime",
+                "description": "Comment son temps grandit, quand elle n'a pas de gestes."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "timer_s": {
             "type": [
@@ -10199,6 +10300,16 @@
           "text": {
             "type": "string"
           },
+          "time": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StepTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timer_s": {
             "type": [
               "integer",
@@ -10249,6 +10360,17 @@
           "text": {
             "type": "string"
           },
+          "time": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StepTime",
+                "description": "Comment son temps grandit avec les portions (design-temps.md)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timer_s": {
             "type": [
               "integer",
@@ -10264,6 +10386,121 @@
             "description": "Vidéo MP4 en HTTPS."
           }
         }
+      },
+      "StepTime": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Ne dépend pas des portions : battre les œufs, four 20 min.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "active_s": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Secondes les mains occupées."
+              },
+              "background": {
+                "type": "boolean",
+                "description": "Le minuteur tourne pendant les gestes suivants."
+              },
+              "join": {
+                "type": "boolean",
+                "description": "Attendre la fin des minuteurs en cours avant de commencer."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "fixed"
+                ]
+              },
+              "wait_s": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Secondes d'attente (le minuteur)."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Découpe : suit la masse des ingrédients, par le barème.",
+            "required": [
+              "cuts",
+              "kind"
+            ],
+            "properties": {
+              "cuts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CutLine"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "prep"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cuisson en fournées : leur nombre suit la charge et la contenance du récipient.",
+            "required": [
+              "vessel",
+              "use",
+              "ingredients",
+              "kind"
+            ],
+            "properties": {
+              "active_s": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Secondes actives d'une fournée."
+              },
+              "background": {
+                "type": "boolean"
+              },
+              "ingredients": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Codes des ingrédients chargés, présents dans les lignes de la recette."
+              },
+              "join": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "batch"
+                ]
+              },
+              "liquid_ml": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Liquide ajouté dans la cuve (`fill`), en ml."
+              },
+              "use": {
+                "$ref": "#/components/schemas/Use"
+              },
+              "vessel": {
+                "$ref": "#/components/schemas/Vessel"
+              },
+              "wait_s": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Secondes d'attente d'une fournée."
+              }
+            }
+          }
+        ],
+        "description": "Comment le temps d'un geste (ou d'une phase sans gestes) grandit avec les portions."
       },
       "Submission": {
         "type": "object",
@@ -10721,6 +10958,17 @@
           }
         }
       },
+      "Use": {
+        "type": "string",
+        "description": "Usage du récipient, qui fixe sa contenance.",
+        "enum": [
+          "sear",
+          "toss",
+          "simmer",
+          "tray",
+          "fill"
+        ]
+      },
       "Variant": {
         "type": "object",
         "required": [
@@ -10898,6 +11146,18 @@
             "format": "int32"
           }
         }
+      },
+      "Vessel": {
+        "type": "string",
+        "description": "Récipient d'une cuisson en fournées.",
+        "enum": [
+          "wok",
+          "saute_pan",
+          "frying_pan",
+          "oven_tray",
+          "cookeo_6l",
+          "thermomix_tm6"
+        ]
       },
       "Visibility": {
         "type": "string",

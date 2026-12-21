@@ -22,6 +22,8 @@ export interface StepData {
   video_url?: string | null;
   equipment?: string | null;
   params?: unknown;
+  /** Données de temps du geste (design-temps.md), gardées telles quelles. */
+  time?: unknown;
 }
 
 export interface PhaseData {
@@ -31,6 +33,8 @@ export interface PhaseData {
   spoken_text?: string | null;
   timer_s?: number | null;
   day_offset: number;
+  /** Données de temps d'une phase sans gestes. */
+  time?: unknown;
   steps: readonly StepData[];
 }
 
@@ -72,6 +76,17 @@ export interface RecipeData {
 /** La clé stable d'un élément, quand il en a une (le serveur garde la place des notes et des propositions). */
 const keyOf = (item: { key?: string | null }) => (item.key ? { key: item.key } : {});
 
+/**
+ * Les données de temps d'une variante sont complètes : chaque geste, ou chaque phase sans gestes, en a. Le serveur
+ * refuse une variante à moitié chiffrée ; un geste ajouté dans l'éditeur n'en a pas.
+ */
+export function timesComplete(variant: Pick<VariantData, 'phases'>): boolean {
+  return variant.phases.every((p) => (p.steps.length ? p.steps.every((s) => s.time != null) : p.time != null));
+}
+
+/** `time` quand il y en a un et que la variante les garde ; sinon la variante garde ses temps saisis. */
+const timeOf = (item: { time?: unknown }, keep: boolean) => (keep && item.time != null ? { time: item.time } : {});
+
 /** Corps du PUT pour republier une recette lue, sans les champs calculés par le serveur ; les clés sont gardées. */
 export function recipeToInput(recipe: RecipeData) {
   return {
@@ -92,32 +107,37 @@ export function recipeToInput(recipe: RecipeData) {
       per_batch: l.per_batch,
       note: l.note ?? null,
     })),
-    variants: recipe.variants.map((v) => ({
-      ...keyOf(v),
-      label: v.label,
-      equipment: [...v.equipment],
-      active_min: v.active_min,
-      total_min: v.total_min,
-      vessels: v.vessels,
-      is_default: v.is_default,
-      phases: v.phases.map((p) => ({
-        ...keyOf(p),
-        title: p.title,
-        text: p.text,
-        spoken_text: p.spoken_text ?? null,
-        timer_s: p.timer_s ?? null,
-        day_offset: p.day_offset,
-        steps: p.steps.map((s) => ({
-          ...keyOf(s),
-          text: s.text,
-          spoken_text: s.spoken_text ?? null,
-          timer_s: s.timer_s ?? null,
-          video_url: s.video_url ?? null,
-          equipment: s.equipment ?? null,
-          params: s.params ?? {},
+    variants: recipe.variants.map((v) => {
+      const keep = timesComplete(v);
+      return {
+        ...keyOf(v),
+        label: v.label,
+        equipment: [...v.equipment],
+        active_min: v.active_min,
+        total_min: v.total_min,
+        vessels: v.vessels,
+        is_default: v.is_default,
+        phases: v.phases.map((p) => ({
+          ...keyOf(p),
+          title: p.title,
+          text: p.text,
+          spoken_text: p.spoken_text ?? null,
+          timer_s: p.timer_s ?? null,
+          day_offset: p.day_offset,
+          ...timeOf(p, keep),
+          steps: p.steps.map((s) => ({
+            ...keyOf(s),
+            text: s.text,
+            spoken_text: s.spoken_text ?? null,
+            timer_s: s.timer_s ?? null,
+            video_url: s.video_url ?? null,
+            equipment: s.equipment ?? null,
+            params: s.params ?? {},
+            ...timeOf(s, keep),
+          })),
         })),
-      })),
-    })),
+      };
+    }),
   };
 }
 
