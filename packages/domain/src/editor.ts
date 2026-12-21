@@ -80,8 +80,18 @@ const keyOf = (item: { key?: string | null }) => (item.key ? { key: item.key } :
  * Les données de temps d'une variante sont complètes : chaque geste, ou chaque phase sans gestes, en a. Le serveur
  * refuse une variante à moitié chiffrée ; un geste ajouté dans l'éditeur n'en a pas.
  */
-export function timesComplete(variant: Pick<VariantData, 'phases'>): boolean {
-  return variant.phases.every((p) => (p.steps.length ? p.steps.every((s) => s.time != null) : p.time != null));
+export function timesComplete(variant: TimedVariant): boolean {
+  return variant.phases.every((p) => (p.steps?.length ? p.steps.every((s) => s.time != null) : p.time != null));
+}
+
+/** Ce qu'il faut d'une variante (lue ou en cours d'édition) pour juger de ses données de temps. */
+type TimedVariant = { phases: readonly { time?: unknown; steps?: readonly { time?: unknown }[] }[] };
+
+/** La variante a des données de temps, mais pas partout (un geste ajouté) : à l'enregistrement, elle les perd et
+ * revient à ses temps saisis. L'éditeur le dit avant. */
+export function timesDropped(variant: TimedVariant): boolean {
+  const any = variant.phases.some((p) => p.time != null || (p.steps ?? []).some((s) => s.time != null));
+  return any && !timesComplete(variant);
 }
 
 /** `time` quand il y en a un et que la variante les garde ; sinon la variante garde ses temps saisis. */

@@ -31,7 +31,7 @@ use crate::{
     families::{self, Family},
     feedback::{self, Feedback, RatingCounts},
     ingredients::{self, NewIngredient},
-    members,
+    members::{self, Portions},
     menus::{self, Day, MenuInput, Warning},
     nutrition::{self, Nutrition},
     prices::{
@@ -40,7 +40,7 @@ use crate::{
     },
     substitutions::{self, RecipeSubstitution},
     text::{code, like_patterns, search_key},
-    timing::{self, StepTime},
+    timing::{self, StepTime, Timing, book::Book},
     types::{Grade, IngredientState, Meal, PortionRole, Scope, Unit},
 };
 
@@ -283,6 +283,9 @@ pub struct Variant {
     pub total_min: i16,
     pub vessels: i16,
     pub is_default: bool,
+    /// Temps pour quatre portions standard (calculé quand la variante a des données de temps) ; rempli à la
+    /// lecture de la recette.
+    pub timing: Option<Timing>,
     pub phases: Vec<Phase>,
 }
 
@@ -677,6 +680,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
                 total_min: v.total_min,
                 vessels: v.vessels,
                 is_default: v.is_default,
+                timing: None,
             })
             .collect(),
         notes: Vec::new(),
@@ -1305,6 +1309,9 @@ pub struct RecipeSummary {
     pub price: Option<RecipePrice>,
     /// Note d'équilibre ; nulle quand un ingrédient sans données la fausserait.
     pub grade: Option<Grade>,
+    /// Temps de la variante par défaut : pour la tablée du repas demandé (`price_date`, `price_meal`), sinon pour
+    /// quatre portions standard.
+    pub timing: Option<Timing>,
 }
 
 #[derive(FromRow)]
@@ -1407,9 +1414,20 @@ pub async fn list_recipes(
         ),
         None => None,
     };
+    let slugs: Vec<&str> = rows.iter().map(|r| r.slug.as_str()).collect();
+    let book = Book::load(&state.db, id, &slugs).await?;
+    let four = Portions::uniform(STANDARD_PORTIONS);
+    let timings: HashMap<String, Timing> = rows
+        .iter()
+        .filter_map(|r| {
+            let t = book.timing(&r.slug, None, scale.as_ref().unwrap_or(&four), 0, None)?;
+            Some((r.slug.clone(), t))
+        })
+        .collect();
     Ok(Json(
         rows.into_iter()
             .map(|r| RecipeSummary {
+                timing: timings.get(&r.slug).cloned(),
                 price: costs
                     .get(&r.slug)
                     .map(|c| c.price(scale.as_ref(), tiers.get(&r.slug).copied())),
@@ -1446,8 +1464,31 @@ pub async fn read_recipe(
     Path((id, slug)): Path<(Uuid, String)>,
 ) -> ApiResult<Json<Recipe>> {
     caller.require(&state.db, id, Scope::Read).await?;
-    load(&state.db, id, &slug).await.map(Json)
+    let recipe = load(&state.db, id, &slug).await?;
+    with_timings(&state.db, id, recipe).await.map(Json)
 }
+
+/// La recette avec les temps de ses variantes pour quatre portions standard, telle que l'API la rend.
+pub(crate) async fn with_timings(
+    db: &PgPool,
+    household_id: Uuid,
+    mut recipe: Recipe,
+) -> ApiResult<Recipe> {
+    let book = Book::load(db, household_id, &[recipe.slug.as_str()]).await?;
+    let four = Portions::uniform(STANDARD_PORTIONS);
+    for variant in &mut recipe.variants {
+        variant.timing = book.timing(&recipe.slug, Some(&variant.label), &four, 0, None);
+    }
+    Ok(recipe)
+}
+
+/// La recette de ce foyer par son identifiant, avec ses temps, telle que l'API la rend.
+pub(crate) async fn load_timed(db: &PgPool, household_id: Uuid, id: Uuid) -> ApiResult<Recipe> {
+    with_timings(db, household_id, load_by_id(db, household_id, id).await?).await
+}
+
+/// Les temps d'une recette, hors menu, se donnent pour quatre portions standard.
+const STANDARD_PORTIONS: f32 = 4.0;
 
 /// Apports d'une recette pour la portion de qui la lit (son membre, sinon une portion standard), et sa note.
 #[utoipa::path(
@@ -1505,7 +1546,7 @@ pub async fn put_recipe(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(load_by_id(&state.db, id, saved.id).await?)))
+    Ok((status, Json(load_timed(&state.db, id, saved.id).await?)))
 }
 
 #[utoipa::path(
@@ -1771,7 +1812,7 @@ pub async fn restore_version(
     let author = caller.author(&state.db).await?;
     save(&mut tx, owner, &slug, &content, &author).await?;
     tx.commit().await?;
-    load_by_id(&state.db, id, recipe_id).await.map(Json)
+    load_timed(&state.db, id, recipe_id).await.map(Json)
 }
 
 /// Lot publié par Claude : ingrédients à ajouter au référentiel, recettes, et le menu de la semaine.

@@ -1,7 +1,7 @@
 // Composants des menus : un plat prévu (badges, avertissements), le panneau « Déplacer vers… », la poignée pour
 // glisser un plat d'un jour à l'autre.
 import type { Meal, MenuSlot, MoveMode, Warning } from '@chaudron/api';
-import { addDays, dayLabel, equipment as equipmentLabels, formatDuration, label as labelOf, type Notice, notices, servingsLabel, shortDateText, space, vignetteOf, weekDays } from '@chaudron/domain';
+import { addDays, dayLabel, equipment as equipmentLabels, formatDuration, label as labelOf, type Notice, notices, servingsLabel, shortDateText, space, timingMinutes, vignetteOf, weekDays } from '@chaudron/domain';
 import { Link } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { PanResponder, Pressable, Text, View } from 'react-native';
@@ -31,7 +31,7 @@ export function SlotBadges({ slot }: { slot: MenuSlot }) {
   );
 }
 
-const noticeIcons: Record<Notice['icon'], IconName> = { allergy: 'alert', dislike: 'dislike', fresh: 'snow', info: 'info' };
+const noticeIcons: Record<Notice['icon'], IconName> = { allergy: 'alert', dislike: 'dislike', fresh: 'snow', info: 'info', time: 'clock' };
 
 /** Une ligne d'avertissement : son icône, en rouge (allergie) ou en ambre. */
 export function NoticeLine({ notice, onAccent = false }: { notice: Notice; onAccent?: boolean }) {
@@ -60,10 +60,13 @@ export function Warnings({ warnings, onAccent = false }: { warnings: Warning[]; 
   );
 }
 
-/** « Cookeo · 20 min · 6 portions, dont 2 en boîtes » : la façon de cuisiner, le temps actif, les portions. */
+/** « Cookeo · 20 min · 6 portions, dont 2 en boîtes » : la façon de cuisiner, le temps actif pour ces portions
+ * (« ≈ » s'il manquait une masse), les portions. */
 export function slotMeta(slot: MenuSlot): string {
   const tool = slot.variant.label || slot.variant.equipment.map((code) => labelOf(equipmentLabels, `equipment.${code}`))[0];
-  return [tool, slot.variant.active_min ? formatDuration(slot.variant.active_min) : null, servingsLabel(slot)].filter(Boolean).join(' · ');
+  const active = slot.timing ? timingMinutes(slot.timing).active : slot.variant.active_min;
+  const time = active ? `${slot.timing && !slot.timing.complete ? '≈ ' : ''}${formatDuration(active)}` : null;
+  return [tool, time, servingsLabel(slot)].filter(Boolean).join(' · ');
 }
 
 /** Vignette d'un plat prévu. */

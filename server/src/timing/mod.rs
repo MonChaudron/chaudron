@@ -2,6 +2,7 @@
 //! temps grandit (fixe, découpe au barème, fournées selon la contenance), et le calcul en tire le temps actif, le
 //! temps total et le badge express. Ce module est pur, à l'amorçage du barème près.
 
+pub mod book;
 pub mod compute;
 pub mod rates;
 

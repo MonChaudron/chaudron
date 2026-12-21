@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { addDays, copySlots, currentMenu, dayLabel, nextMenuStart, scaleWith, servingsText, slotEaters, weekDays } from './menus.ts';
+import { addDays, copySlots, currentMenu, dayLabel, fillLimits, nextMenuStart, scaleWith, servingsText, slotEaters, timingMinutes, timingText, weekDays, weekdayLimitText } from './menus.ts';
 
 test('dates : jours suivants, au-delà du mois et de l’année', () => {
   assert.equal(addDays('2026-10-18', 1), '2026-10-19');
@@ -105,4 +105,32 @@ test('menu des courses : en cours, sinon le prochain, sinon le dernier', () => {
   assert.equal(currentMenu(menus, '2026-10-24')?.week_start, '2026-10-25');
   assert.equal(currentMenu(menus, '2026-11-15')?.week_start, '2026-10-25');
   assert.equal(currentMenu([], '2026-10-17'), undefined);
+});
+
+test('temps d’un plat : calculé arrondi à 5 min, saisi tel quel', () => {
+  const computed = { active_min: 43, total_min: 51, complete: true, source: 'computed' as const };
+  assert.equal(timingText(computed), '45 min actives · 55 min');
+  assert.equal(timingText({ ...computed, active_min: 45, total_min: 45 }), '45 min actives · 45 min');
+  assert.equal(timingText({ ...computed, complete: false }), '≈ 45 min actives · 55 min');
+  assert.equal(timingText({ active_min: 15, total_min: 22, complete: true, source: 'entered' }), '15 min actives · 22 min (estimé)');
+  assert.equal(timingText({ ...computed, active_min: 0, total_min: 2 }), '5 min actives · 5 min');
+  assert.deepEqual(timingMinutes(computed), { active: 45, total: 55 });
+  assert.deepEqual(timingMinutes({ ...computed, source: 'entered' }), { active: 43, total: 51 });
+});
+
+test('temps du soir : résumé du réglage', () => {
+  assert.equal(weekdayLimitText(null), 'Pas de limite');
+  assert.equal(weekdayLimitText([30, 30, 30, 30, 30, 30, 30]), 'Chaque soir : 30 min');
+  assert.equal(weekdayLimitText([30, 30, 30, 30, 30, null, null]), 'En semaine : 30 min · le week-end : sans limite');
+  assert.equal(weekdayLimitText([null, null, null, null, null, null, null]), 'Pas de limite');
+  assert.equal(weekdayLimitText([20, 30, 30, 30, 30, 60, 60]), 'lun. 20 · mar. 30 · mer. 30 · jeu. 30 · ven. 30 · sam. 60 · dim. 60');
+});
+
+test('temps du soir : en semaine, le week-end', () => {
+  const none = [null, null, null, null, null, null, null];
+  assert.deepEqual(fillLimits(none, 'week', 30), [30, 30, 30, 30, 30, null, null]);
+  assert.deepEqual(fillLimits([30, 30, 30, 30, 30, null, null], 'weekend', 60), [30, 30, 30, 30, 30, 60, 60]);
+  assert.deepEqual(fillLimits(null, 'weekend', null), none);
+  assert.deepEqual(fillLimits(['', '', '', '', '', '', ''], 'weekend', '45'), ['', '', '', '', '', '45', '45']);
+  assert.deepEqual(fillLimits(null, 'week', '30', ''), ['30', '30', '30', '30', '30', '', '']);
 });

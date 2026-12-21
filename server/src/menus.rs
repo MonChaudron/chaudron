@@ -21,10 +21,15 @@ use crate::{
     auth::Caller,
     error::{ApiError, ApiResult, ErrorBody},
     feedback::Rating,
+    households,
     members::{self, Member, Portions},
     nutrition::{self, Nutrition},
     prices::estimate::{self, SlotPrice, WeekPrice},
     recipes::{self, Recipe},
+    timing::{
+        Timing,
+        book::{self, Book},
+    },
     types::{Aisle, ExclusionKind, IngredientState, Meal, Scope, Unit},
 };
 
@@ -74,12 +79,12 @@ impl Day {
     }
 
     /// 0 = lundi … 6 = dimanche, comme la présence des membres.
-    fn weekday_index(self) -> usize {
+    pub(crate) fn weekday_index(self) -> usize {
         self.0.weekday().number_days_from_monday() as usize
     }
 
     /// « dimanche 18 octobre ».
-    fn french(self) -> String {
+    pub(crate) fn french(self) -> String {
         const DAYS: [&str; 7] = [
             "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
         ];
@@ -304,8 +309,11 @@ pub struct MenuSlot {
     pub scale: Portions,
     /// Les membres dont le barème fait `scale`.
     pub eaters: Vec<SlotEater>,
-    /// Variante de 15 minutes actives au plus.
+    /// 15 minutes actives au plus : calculé pour les portions du créneau quand la variante a des données de temps,
+    /// sinon d'après ses temps saisis.
     pub express: bool,
+    /// Temps de la variante pour les portions du créneau ; rempli à la lecture du menu.
+    pub timing: Option<Timing>,
     /// Jours d'avance d'une phase faite avant (1 : la veille).
     pub prep_days_before: i16,
     /// Portions calculées comme ce jour-là (plat déplacé).
@@ -341,6 +349,9 @@ crate::types::text_enum! {
         Freshness = "freshness",
         /// Le total estimé de la semaine dépasse le plafond du foyer.
         Budget = "budget",
+        /// Un repas demande plus de temps actif que le foyer ne s'en donne ce jour-là, ou un plat dit express ne
+        /// l'est plus pour ces portions.
+        TooLong = "too_long",
     }
 }
 
@@ -877,6 +888,7 @@ fn slot_view(row: &SlotRow, week_start: Day, ctx: &Context) -> MenuSlot {
         scale: add(diners_scale, boxes_scale),
         eaters,
         express: variant.active_min <= EXPRESS_MAX_MIN,
+        timing: None,
         prep_days_before: variant.prep_days_before,
         portions_date: row.portions_date.map(Day),
         note: row.note.clone(),
@@ -1247,6 +1259,117 @@ async fn compute(db: &PgPool, household_id: Uuid, menu: MenuRow) -> ApiResult<Me
     })
 }
 
+/// Les temps de chaque plat pour ses portions (badge express compris), et les repas qui dépassent le temps que le
+/// foyer s'accorde ce jour-là. Une phase faite à l'avance compte pour le dîner de la veille.
+pub(crate) async fn time_slots(
+    db: &PgPool,
+    household_id: Uuid,
+    slots: &mut [MenuSlot],
+) -> ApiResult<Vec<Warning>> {
+    if slots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut slugs: Vec<&str> = slots.iter().map(|s| s.recipe.slug.as_str()).collect();
+    slugs.sort_unstable();
+    slugs.dedup();
+    let book = Book::load(db, household_id, &slugs).await?;
+    let mut weeks: Vec<Day> = slots.iter().map(|s| s.week_start).collect();
+    weeks.sort_unstable();
+    weeks.dedup();
+    let swaps = book::swaps(db, household_id, &weeks).await?;
+    for slot in slots.iter_mut() {
+        let timing = book.timing(
+            &slot.recipe.slug,
+            Some(&slot.variant.label),
+            &slot.scale,
+            slot.next_lunch_covers,
+            swaps.get(&slot.week_start),
+        );
+        if let Some(t) = &timing {
+            slot.express = t.express;
+            slot.variant.active_min = t.active_min;
+            slot.variant.total_min = t.total_min;
+        }
+        slot.timing = timing;
+    }
+    let limits = households::evening_limits(db, household_id).await?;
+    Ok(too_long(slots, limits.as_deref(), &book))
+}
+
+/// Repas trop longs : au-delà de la limite du jour quand le foyer en a réglé une ; sans réglage, les plats dits
+/// express (étiquette) qui ne le sont plus pour leurs portions.
+fn too_long(slots: &[MenuSlot], limits: Option<&[Option<i16>]>, book: &Book) -> Vec<Warning> {
+    let active = |s: &MenuSlot| {
+        s.timing
+            .as_ref()
+            .map_or(s.variant.active_min, |t| t.active_min)
+    };
+    let eve = |s: &MenuSlot| s.timing.as_ref().map_or(0, |t| t.eve_active_min);
+    let mut out = Vec::new();
+    let Some(limits) = limits else {
+        for s in slots {
+            if book.tagged_express(&s.recipe.slug) && !s.express {
+                out.push(warning(
+                    WarningKind::TooLong,
+                    s.date,
+                    s.meal,
+                    vec![s.id],
+                    format!(
+                        "{} : dit express, mais {} min actives pour {} portions.",
+                        s.recipe.title,
+                        active(s),
+                        s.servings
+                    ),
+                ));
+            }
+        }
+        return out;
+    };
+    // Par repas : les plats du repas, et pour un dîner ce que les plats du lendemain font la veille.
+    /// Le repas, ses créneaux, ses minutes actives, celles qu'il fait pour le lendemain.
+    type MealTime = (Meal, Vec<Uuid>, i16, i16);
+    let mut meals: BTreeMap<(Day, u8), MealTime> = BTreeMap::new();
+    for s in slots {
+        let entry = meals
+            .entry((s.date, meal_order(s.meal)))
+            .or_insert((s.meal, Vec::new(), 0, 0));
+        entry.1.push(s.id);
+        entry.2 += active(s);
+        if eve(s) > 0 {
+            let before = meals
+                .entry((s.date.plus(-1), meal_order(Meal::Dinner)))
+                .or_insert((Meal::Dinner, Vec::new(), 0, 0));
+            before.1.push(s.id);
+            before.3 += eve(s);
+        }
+    }
+    for ((date, _), (meal, ids, own, ahead)) in meals {
+        let Some(limit) = limits.get(date.weekday_index()).copied().flatten() else {
+            continue;
+        };
+        let total = own + ahead;
+        if total <= limit {
+            continue;
+        }
+        let ahead_text = if ahead > 0 {
+            format!(" (dont {ahead} min pour le lendemain)")
+        } else {
+            String::new()
+        };
+        out.push(warning(
+            WarningKind::TooLong,
+            date,
+            meal,
+            ids,
+            format!(
+                "{} : {total} min actives{ahead_text}, {limit} prévues.",
+                date.french()
+            ),
+        ));
+    }
+    out
+}
+
 /// Le menu tel que l'API le rend : chiffré, ses apports pour qui le lit, avec l'avertissement de plafond s'il est dépassé.
 async fn read_priced(
     db: &PgPool,
@@ -1257,6 +1380,9 @@ async fn read_priced(
     let mut menu = read(db, household_id, week_start).await?;
     estimate::price_menu(db, household_id, &mut menu).await?;
     nutrition::nutrition_slots(db, household_id, user, &mut menu.slots).await?;
+    let too_long = time_slots(db, household_id, &mut menu.slots).await?;
+    menu.warnings.extend(too_long);
+    menu.warnings.sort_by_key(|w| (w.date, meal_order(w.meal)));
     if let Some(price) = menu.price.as_ref().filter(|p| p.over_budget == Some(true))
         && let (Some(first), Some(budget)) = (menu.slots.first(), price.budget_cents)
     {
@@ -1858,6 +1984,8 @@ pub async fn agenda(
     }
     slots.sort_by_key(|s| (s.date, meal_order(s.meal), s.week_start, s.position));
     nutrition::nutrition_slots(&state.db, id, caller.user_id(), &mut slots).await?;
+    let too_long = time_slots(&state.db, id, &mut slots).await?;
+    warnings.extend(too_long.into_iter().filter(|w| in_range(w.date)));
     warnings.sort_by_key(|w| (w.date, meal_order(w.meal)));
     let mut slugs: Vec<&str> = slots.iter().map(|s| s.recipe.slug.as_str()).collect();
     slugs.sort_unstable();

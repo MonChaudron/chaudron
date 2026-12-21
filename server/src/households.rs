@@ -107,6 +107,11 @@ pub struct Household {
     pub users: Vec<HouseholdUser>,
     /// Plafond de budget d'une semaine de menu, en centimes ; nul : aucun.
     pub weekly_budget_cents: Option<i32>,
+    /// Temps actif maximal d'un repas, du lundi au dimanche (nul : pas de limite ce jour-là) ; nul : pas de
+    /// réglage.
+    pub active_max_min: Option<Vec<Option<i16>>>,
+    /// Rythme de découpe du foyer, calculé à partir de ses cuissons mesurées (1 : le barème).
+    pub prep_pace: f32,
 }
 
 #[derive(Serialize, ToSchema, FromRow)]
@@ -120,13 +125,21 @@ pub struct HouseholdUser {
 
 async fn load(db: &PgPool, id: Uuid, user_id: Uuid) -> ApiResult<Household> {
     let role = role_in(db, id, user_id).await?;
-    let (name, timezone, locale, weekly_budget_cents): (String, String, String, Option<i32>) =
-        sqlx::query_as(
-            "SELECT name, timezone, locale, weekly_budget_cents FROM households WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_one(db)
-        .await?;
+    #[allow(clippy::type_complexity)]
+    let (name, timezone, locale, weekly_budget_cents, active_max_min, prep_pace): (
+        String,
+        String,
+        String,
+        Option<i32>,
+        Option<Vec<Option<i16>>>,
+        f32,
+    ) = sqlx::query_as(
+        "SELECT name, timezone, locale, weekly_budget_cents, active_max_min, prep_pace
+         FROM households WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
     let users = sqlx::query_as(
         "SELECT u.id AS user_id, u.display_name, u.email, hu.role
          FROM household_users hu JOIN users u ON u.id = hu.user_id
@@ -143,7 +156,20 @@ async fn load(db: &PgPool, id: Uuid, user_id: Uuid) -> ApiResult<Household> {
         role,
         users,
         weekly_budget_cents,
+        active_max_min,
+        prep_pace,
     })
+}
+
+/// Temps actif maximal de chaque jour (du lundi au dimanche) réglé par le foyer.
+pub async fn evening_limits(db: &PgPool, id: Uuid) -> ApiResult<Option<Vec<Option<i16>>>> {
+    Ok(
+        sqlx::query_scalar("SELECT active_max_min FROM households WHERE id = $1")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .flatten(),
+    )
 }
 
 /// Plafond de budget d'une semaine de menu du foyer.
@@ -233,11 +259,18 @@ pub struct HouseholdUpdate {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<i32>)]
     pub weekly_budget_cents: Option<Option<i32>>,
+    /// Temps actif maximal d'un repas, sept valeurs du lundi au dimanche (de 5 à 240 min, ou `null` : pas de
+    /// limite ce jour-là) ; `null` retire le réglage, absent n'y touche pas. Propriétaires seulement.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<Vec<Option<i16>>>)]
+    pub active_max_min: Option<Option<Vec<Option<i16>>>>,
 }
 
 /// Un champ présent (même `null`) devient `Some`, un champ absent reste `None`.
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<i32>>, D::Error> {
-    Option::<i32>::deserialize(d).map(Some)
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 #[utoipa::path(
@@ -271,6 +304,22 @@ async fn update(
         .bind(budget)
         .execute(&state.db)
         .await?;
+    }
+    if let Some(limits) = update.active_max_min {
+        require_owner(&state.db, id, user_id).await?;
+        if limits
+            .as_ref()
+            .is_some_and(|l| l.len() != 7 || l.iter().flatten().any(|m| !(5..=240).contains(m)))
+        {
+            return Err(ApiError::invalid(
+                "Sept jours, du lundi au dimanche, de 5 à 240 minutes chacun (ou sans limite).",
+            ));
+        }
+        sqlx::query("UPDATE households SET active_max_min = $2, updated_at = now() WHERE id = $1")
+            .bind(id)
+            .bind(limits)
+            .execute(&state.db)
+            .await?;
     }
     let name = update.name.as_deref().map(validate::name).transpose()?;
     let timezone = update

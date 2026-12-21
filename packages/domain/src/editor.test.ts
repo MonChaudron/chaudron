@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { fromFood, recipeToInput, roleForAisle, slugify } from './editor.ts';
+import { fromFood, recipeToInput, roleForAisle, slugify, timesDropped } from './editor.ts';
 
 test('slug tiré du titre', () => {
   assert.equal(slugify('Chili con carne'), 'chili-con-carne');
@@ -113,4 +113,11 @@ test('un geste ajouté sans temps retire les temps de la variante, sans bloquer 
     assert.equal('time' in phase, false);
     for (const step of phase.steps) assert.equal('time' in step, false);
   }
+});
+
+test('l’éditeur prévient quand une variante va perdre ses temps', () => {
+  assert.equal(timesDropped(timedRecipe(false).variants[0]), false);
+  assert.equal(timesDropped(timedRecipe(true).variants[0]), true);
+  const untimed = { phases: [{ title: 'Dorer', text: 'Dorer.', day_offset: 0, time: null, steps: [{ text: 'Émincer.', time: null }] }] };
+  assert.equal(timesDropped(untimed), false, 'sans aucun temps : rien à perdre');
 });

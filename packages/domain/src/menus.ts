@@ -132,3 +132,56 @@ export function currentMenu<T extends MenuSpan>(menus: T[], today: string): T | 
   if (next.length) return next[0];
   return [...menus].sort((a, b) => b.week_start.localeCompare(a.week_start))[0];
 }
+
+/** Temps d'un plat, tel que le serveur le donne. */
+export interface TimingLike {
+  active_min: number;
+  total_min: number;
+  /** Faux quand une masse manquait : le temps est sous-estimé. */
+  complete: boolean;
+  /** `computed` : calculé pour les portions ; `entered` : saisi avec la recette. */
+  source: 'computed' | 'entered';
+}
+
+const upTo5 = (min: number) => Math.max(5, Math.ceil(min / 5) * 5);
+
+/** « 45 min actives · 55 min » : calculé, arrondi aux 5 min du dessus (« ≈ » s'il manquait une masse) ; saisi, tel
+ * quel et « (estimé) ». */
+export function timingText(t: TimingLike): string {
+  if (t.source === 'entered') return `${t.active_min} min actives · ${t.total_min} min (estimé)`;
+  const { active, total } = timingMinutes(t);
+  const text = `${active} min actives · ${total} min`;
+  return t.complete ? text : `≈ ${text}`;
+}
+
+/** Les minutes à afficher : calculées, arrondies aux 5 min du dessus ; saisies, telles quelles. */
+export function timingMinutes(t: TimingLike): { active: number; total: number } {
+  if (t.source === 'entered') return { active: t.active_min, total: t.total_min };
+  return { active: upTo5(t.active_min), total: upTo5(t.total_min) };
+}
+
+/** Temps actif maximal de chaque soir, du lundi au dimanche (`null` : sans limite ce soir-là). */
+export type Limits = (number | null)[];
+
+const limitText = (min: number | null) => (min == null ? 'sans limite' : `${min} min`);
+const same = (days: Limits) => days.every((d) => d === days[0]);
+const shortDays = ['lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'];
+
+/** « En semaine : 30 min · le week-end : sans limite », « Chaque soir : 30 min », « Pas de limite ». */
+export function weekdayLimitText(limits: Limits | null | undefined): string {
+  if (!limits || limits.every((d) => d == null)) return 'Pas de limite';
+  if (same(limits)) return `Chaque soir : ${limitText(limits[0])}`;
+  const week = limits.slice(0, 5);
+  const weekend = limits.slice(5);
+  if (same(week) && same(weekend)) return `En semaine : ${limitText(week[0])} · le week-end : ${limitText(weekend[0])}`;
+  return limits.map((d, i) => `${shortDays[i]} ${d ?? '—'}`).join(' · ');
+}
+
+/** Le réglage avec cinq soirs de semaine ou les deux du week-end mis à `value` d'un coup ; sans réglage, les
+ * autres jours valent `blank` (le formulaire passe ses textes et ''). */
+export function fillLimits<T = number | null>(limits: readonly T[] | null | undefined, days: 'week' | 'weekend', value: T, blank: T = null as T): T[] {
+  const base = limits?.length === 7 ? [...limits] : Array<T>(7).fill(blank);
+  const [from, to] = days === 'week' ? [0, 5] : [5, 7];
+  for (let i = from; i < to; i++) base[i] = value;
+  return base;
+}

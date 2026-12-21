@@ -11,6 +11,7 @@ import {
   searchKey,
   slugify,
   space,
+  timesDropped,
   units,
 } from '@chaudron/domain';
 import { Redirect, Stack as Router, useLocalSearchParams, useRouter } from 'expo-router';
@@ -512,6 +513,12 @@ function Variants({ variants, catalog, onChange }: { variants: Variant[]; catalo
         <NumberField label="En tout" value={variant.total_min} onChange={(total_min) => set({ total_min: total_min ?? 0 })} />
         <NumberField label="Récipients" value={variant.vessels ?? 1} onChange={(vessels) => set({ vessels: vessels ?? 1 })} />
       </Row>
+      {timesDropped(variant) ? (
+        <Body tone="alert" size={15}>
+          Un geste n’a pas de temps : à l’enregistrement, cette façon perd son calcul de temps et revient aux minutes
+          ci-dessus, les mêmes quelles que soient les portions.
+        </Body>
+      ) : null}
       {variants.length > 1 ? (
         <Row>
           <Pill
