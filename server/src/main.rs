@@ -76,6 +76,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if linked > 0 {
         tracing::info!(linked, "rattachements de prix complétés");
     }
+    let prepared = chaudron_server::timing::seed_prep(&db).await?;
+    if prepared > 0 {
+        tracing::info!(prepared, "barème de découpe complété");
+    }
     let backfilled = chaudron_server::recipes::backfill_versions(&db)
         .await
         .map_err(|err| format!("historique des recettes : {err:?}"))?;

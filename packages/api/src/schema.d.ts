@@ -1673,6 +1673,22 @@ export interface components {
          * @enum {string}
          */
         Criterion: "energy" | "sugars" | "sat_fat" | "salt" | "protein" | "fiber" | "fvl";
+        /**
+         * @description Coupe d'un ingrédient : son temps de base par kilo est dans le barème du code.
+         * @enum {string}
+         */
+        Cut: "rough" | "slice" | "dice" | "fine" | "grate" | "shape";
+        /** @description Un ingrédient de la recette et sa coupe. */
+        CutLine: {
+            cut: components["schemas"]["Cut"];
+            /** @description Code de l'ingrédient, présent dans les lignes de la recette. */
+            ingredient: string;
+            /**
+             * Format: float
+             * @description Poids d'une pièce formée (une boulette), en grammes ; obligatoire pour `shape`.
+             */
+            shape_g?: number | null;
+        };
         /** @description Part des apports de référence d'un adulte (%), arrondie. */
         DailyPct: {
             /** Format: int32 */
@@ -2021,6 +2037,8 @@ export interface components {
              * @description Poids d'une pièce, en grammes (un oignon, une gousse d'ail), quand il est connu.
              */
             piece_g?: number | null;
+            /** @description Barème de découpe, pour le temps de préparation. */
+            prep: components["schemas"]["IngredientPrep"];
             /** @description Rattachements aux sources de prix, par forme d'achat. */
             price_links: components["schemas"]["PriceLink"][];
             /** @description Prix moyens estimés, par forme d'achat. */
@@ -2036,6 +2054,26 @@ export interface components {
             /** @description Nom Ciqual (absent si la ligne n'est pas chargée). */
             food_name?: string | null;
             state: components["schemas"]["IngredientState"];
+        };
+        /** @description Barème d'un ingrédient pour la découpe ; tout est facultatif. */
+        IngredientPrep: {
+            /**
+             * Format: float
+             * @description Facteur de dureté appliqué à la coupe (courge 1,25 ; oignon 0,8) ; 1 sans.
+             */
+            hardness?: number | null;
+            /**
+             * Format: float
+             * @description Découpe complète d'une pièce (un oignon, un poireau), en secondes, quand l'ingrédient se compte en pièces.
+             */
+            prep_s_per_piece?: number | null;
+            /** @description Gonfle à la cuisson (riz, pâtes, semoule, lentilles, légumes secs) : la cuve se remplit moins. */
+            swells?: boolean;
+            /**
+             * Format: float
+             * @description Parage (laver, éplucher, parer), en secondes par kilo.
+             */
+            trim_s_per_kg?: number | null;
         };
         /**
          * @description Forme d'achat d'un ingrédient : rayon des courses et ligne Ciqual pour les apports.
@@ -2396,6 +2434,8 @@ export interface components {
              * @description Poids d'une pièce, en grammes ; dans un lot, complète un ingrédient connu qui n'en a pas.
              */
             piece_g?: number | null;
+            /** @description Barème de découpe ; dans un lot, complète celui d'un ingrédient connu sans le remplacer. */
+            prep?: components["schemas"]["IngredientPrep"];
             /**
              * @description Rattachements aux sources de prix, au plus un par forme d'achat ; dans un lot, complète ceux d'un ingrédient
              *     connu sans jamais les remplacer.
@@ -2519,6 +2559,7 @@ export interface components {
             /** @description Gestes du pas à pas ; vide : le pas à pas montre la phase. */
             steps: components["schemas"]["Step"][];
             text: string;
+            time?: components["schemas"]["StepTime"] | null;
             /** Format: int32 */
             timer_s?: number | null;
             title: string;
@@ -2535,6 +2576,7 @@ export interface components {
             spoken_text?: string | null;
             steps?: components["schemas"]["StepInput"][];
             text: string;
+            time?: components["schemas"]["StepTime"] | null;
             /** Format: int32 */
             timer_s?: number | null;
             title: string;
@@ -3056,6 +3098,7 @@ export interface components {
             params: Record<string, never>;
             spoken_text?: string | null;
             text: string;
+            time?: components["schemas"]["StepTime"] | null;
             /** Format: int32 */
             timer_s?: number | null;
             video_url?: string | null;
@@ -3071,10 +3114,58 @@ export interface components {
             /** @description Texte lu par Alexa, s'il diffère. */
             spoken_text?: string | null;
             text: string;
+            time?: components["schemas"]["StepTime"] | null;
             /** Format: int32 */
             timer_s?: number | null;
             /** @description Vidéo MP4 en HTTPS. */
             video_url?: string | null;
+        };
+        /** @description Comment le temps d'un geste (ou d'une phase sans gestes) grandit avec les portions. */
+        StepTime: {
+            /**
+             * Format: int32
+             * @description Secondes les mains occupées.
+             */
+            active_s?: number;
+            /** @description Le minuteur tourne pendant les gestes suivants. */
+            background?: boolean;
+            /** @description Attendre la fin des minuteurs en cours avant de commencer. */
+            join?: boolean;
+            /** @enum {string} */
+            kind: "fixed";
+            /**
+             * Format: int32
+             * @description Secondes d'attente (le minuteur).
+             */
+            wait_s?: number;
+        } | {
+            cuts: components["schemas"]["CutLine"][];
+            /** @enum {string} */
+            kind: "prep";
+        } | {
+            /**
+             * Format: int32
+             * @description Secondes actives d'une fournée.
+             */
+            active_s?: number;
+            background?: boolean;
+            /** @description Codes des ingrédients chargés, présents dans les lignes de la recette. */
+            ingredients: string[];
+            join?: boolean;
+            /** @enum {string} */
+            kind: "batch";
+            /**
+             * Format: int32
+             * @description Liquide ajouté dans la cuve (`fill`), en ml.
+             */
+            liquid_ml?: number | null;
+            use: components["schemas"]["Use"];
+            vessel: components["schemas"]["Vessel"];
+            /**
+             * Format: int32
+             * @description Secondes d'attente d'une fournée.
+             */
+            wait_s?: number;
         };
         /** @description Une recette proposée à la communauté. */
         Submission: {
@@ -3244,6 +3335,11 @@ export interface components {
             source: components["schemas"]["PriceSource"];
             state: components["schemas"]["IngredientState"];
         };
+        /**
+         * @description Usage du récipient, qui fixe sa contenance.
+         * @enum {string}
+         */
+        Use: "sear" | "toss" | "simmer" | "tray" | "fill";
         Variant: {
             /** Format: int32 */
             active_min: number;
@@ -3303,6 +3399,11 @@ export interface components {
             /** Format: int32 */
             number: number;
         };
+        /**
+         * @description Récipient d'une cuisson en fournées.
+         * @enum {string}
+         */
+        Vessel: "wok" | "saute_pan" | "frying_pan" | "oven_tray" | "cookeo_6l" | "thermomix_tm6";
         /**
          * @description Qui voit le retour.
          * @enum {string}

@@ -1,0 +1,47 @@
+# Barème de départ de la découpe, complété au démarrage du serveur (jamais remplacé). design-temps.md :
+# valeurs grossières, calées ensuite par la mesure (À revoir › Temps). Une ligne d'un ingrédient absent de
+# l'instance est ignorée.
+# code	trim_s_per_kg (parage)	prep_s_per_piece (une pièce)	hardness (dureté de la coupe)	swells (gonfle)
+carrot	300		1.0	0
+potato	60		1.0	0
+patate_douce	300		1.1	0
+panais	300		1.1	0
+navet	300		1.0	0
+beetroot	300		1.1	0
+courge_butternut	300		1.25	0
+onion		60	0.8	0
+oignon_rouge		60	0.8	0
+garlic		30		0
+gingembre		90		0
+citron		30		0
+persil		120		0
+leek		60		0
+zucchini	60		0.8	0
+eggplant	60		0.9	0
+bell_pepper	300		0.9	0
+tomato	60		0.8	0
+mushroom	300		0.8	0
+endive	120		0.8	0
+celery	120		1.0	0
+spinach	300		0.5	0
+broccoli	180		1.0	0
+cauliflower	180		1.0	0
+chou_vert	180		1.0	0
+chou_blanc	180		1.0	0
+chou_chinois	120		0.8	0
+pork	0		1.1	0
+chicken	120		1.1	0
+haut_de_cuisse_de_poulet	0		1.1	0
+veal	0		1.1	0
+lamb	60		1.1	0
+minced_beef	0		1.0	0
+salmon	60		1.0	0
+cod	60		1.0	0
+rice				1
+pasta				1
+nouilles				1
+semoule				1
+boulgour				1
+quinoa				1
+lentil				1
+chickpea				1

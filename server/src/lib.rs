@@ -25,6 +25,7 @@ pub mod shopping;
 pub mod similar;
 pub mod substitutions;
 pub mod text;
+pub mod timing;
 pub mod tokens;
 pub mod types;
 pub mod units;
