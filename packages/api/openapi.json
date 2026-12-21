@@ -3236,6 +3236,92 @@
         }
       }
     },
+    "/api/v1/households/{id}/menus/{week_start}/slots/{slot_id}/fix": {
+      "post": {
+        "tags": [
+          "menus"
+        ],
+        "summary": "Applique une solution à un créneau (ou l'annule). Prêt-à-cuire : le remplacement est choisi sur la liste de\ncourses, comme d'un téléphone ; la veille : la découpe passe la veille au soir ; autre variante : la variante du\ncréneau ; et toutes : la solution s'écrit dans la note du créneau. La recette ne change pas.",
+        "operationId": "apply_fix",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "week_start",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "slot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FixInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Menu"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/households/{id}/ratings": {
       "put": {
         "tags": [
@@ -5813,6 +5899,30 @@
             "type": "integer",
             "format": "int32"
           },
+          "fill_l": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Cuve (Cookeo, Thermomix) : litres à y mettre, ingrédients (masse × 1,15) et liquide."
+          },
+          "liquid_missing_ml": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Cuve : liquide qui manque pour atteindre le minimum de l'appareil."
+          },
+          "max_fill_l": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Cuve : son plafond pour ce contenu (plus bas quand un ingrédient gonfle)."
+          },
           "use": {
             "$ref": "#/components/schemas/Use"
           },
@@ -6745,6 +6855,124 @@
             ]
           }
         }
+      },
+      "Fix": {
+        "type": "object",
+        "description": "Une solution proposée pour un créneau ; elle se renvoie telle quelle pour l'appliquer.",
+        "required": [
+          "kind",
+          "slot"
+        ],
+        "properties": {
+          "active_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "added_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Deux fournées : minutes de plus au total."
+          },
+          "boxes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Moins de boîtes : celles qu'on garde."
+          },
+          "ingredients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Une partie à côté : les ingrédients qui sortent de la cuve."
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prêt-à-cuire : l'article de la liste de courses et le remplacement à choisir."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FixKind"
+          },
+          "price_delta_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Prêt-à-cuire : écart de prix de l'article (positif : plus cher) ; nul sans prix connu."
+          },
+          "saved_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Minutes actives gagnées ce soir."
+          },
+          "slot": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Le créneau qu'elle change."
+          },
+          "substitution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string",
+            "description": "En français, affichable tel quel ; c'est aussi ce qui s'écrit dans la note du créneau."
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Autre variante : son libellé et ses minutes actives pour ces portions."
+          }
+        }
+      },
+      "FixInput": {
+        "type": "object",
+        "description": "Une solution proposée sous un avertissement, à appliquer à son créneau ou à annuler.",
+        "required": [
+          "fix"
+        ],
+        "properties": {
+          "fix": {
+            "$ref": "#/components/schemas/Fix",
+            "description": "La solution, telle que le menu l'a proposée."
+          },
+          "undo": {
+            "type": "boolean",
+            "description": "Annuler : revenir à l'ingrédient, à la découpe du jour, à la variante par défaut ; la note perd sa ligne."
+          }
+        }
+      },
+      "FixKind": {
+        "type": "string",
+        "description": "Sorte de solution.",
+        "enum": [
+          "ready_made",
+          "day_before",
+          "other_variant",
+          "side_cooking",
+          "two_batches",
+          "fewer_boxes"
+        ]
       },
       "Food": {
         "type": "object",
@@ -8078,6 +8306,7 @@
           "scale",
           "eaters",
           "express",
+          "prep_ahead",
           "prep_days_before",
           "thaw"
         ],
@@ -8151,6 +8380,10 @@
             "type": "integer",
             "format": "int32",
             "description": "Rang du plat dans le repas (deux plats le même soir)."
+          },
+          "prep_ahead": {
+            "type": "boolean",
+            "description": "La découpe se fait la veille au soir (solution appliquée)."
           },
           "prep_days_before": {
             "type": "integer",
@@ -10290,6 +10523,10 @@
             "format": "date",
             "description": "Les portions se calculent comme ce jour-là (plat déplacé après les courses)."
           },
+          "prep_ahead": {
+            "type": "boolean",
+            "description": "La découpe se fait la veille au soir (solution « la veille »)."
+          },
           "recipe": {
             "type": "string",
             "description": "Slug d'une recette du foyer."
@@ -11365,7 +11602,8 @@
           "meal",
           "slots",
           "equipment",
-          "message"
+          "message",
+          "fixes"
         ],
         "properties": {
           "advance_to": {
@@ -11395,6 +11633,13 @@
                 "type": "null"
               }
             ]
+          },
+          "fixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fix"
+            },
+            "description": "Ce qui ramène dans les clous (repas trop long, cuve trop pleine), la première en tête."
           },
           "ingredient": {
             "type": [
@@ -11481,7 +11726,8 @@
           "unknown_variant",
           "freshness",
           "budget",
-          "too_long"
+          "too_long",
+          "capacity"
         ]
       },
       "WeekPrice": {

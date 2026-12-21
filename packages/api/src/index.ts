@@ -70,6 +70,7 @@ export type MenuInput = Schemas['MenuInput'];
 export type SlotInput = Schemas['SlotInput'];
 export type MoveMode = Schemas['MoveMode'];
 export type Warning = Schemas['Warning'];
+export type Fix = Schemas['Fix'];
 export type Agenda = Schemas['Agenda'];
 export type ShoppingList = Schemas['ShoppingList'];
 export type ShoppingItem = Schemas['ShoppingItem'];

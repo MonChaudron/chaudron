@@ -848,6 +848,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/households/{id}/menus/{week_start}/slots/{slot_id}/fix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applique une solution à un créneau (ou l'annule). Prêt-à-cuire : le remplacement est choisi sur la liste de
+         *     courses, comme d'un téléphone ; la veille : la découpe passe la veille au soir ; autre variante : la variante du
+         *     créneau ; et toutes : la solution s'écrit dans la note du créneau. La recette ne change pas.
+         */
+        post: operations["apply_fix"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/households/{id}/ratings": {
         parameters: {
             query?: never;
@@ -1541,6 +1562,21 @@ export interface components {
         BatchCount: {
             /** Format: int32 */
             count: number;
+            /**
+             * Format: float
+             * @description Cuve (Cookeo, Thermomix) : litres à y mettre, ingrédients (masse × 1,15) et liquide.
+             */
+            fill_l?: number | null;
+            /**
+             * Format: int32
+             * @description Cuve : liquide qui manque pour atteindre le minimum de l'appareil.
+             */
+            liquid_missing_ml?: number | null;
+            /**
+             * Format: float
+             * @description Cuve : son plafond pour ce contenu (plus bas quand un ingrédient gonfle).
+             */
+            max_fill_l?: number | null;
             use: components["schemas"]["Use"];
             vessel: components["schemas"]["Vessel"];
         };
@@ -1880,6 +1916,59 @@ export interface components {
             closed?: boolean | null;
             visibility?: components["schemas"]["Visibility"] | null;
         };
+        /** @description Une solution proposée pour un créneau ; elle se renvoie telle quelle pour l'appliquer. */
+        Fix: {
+            /** Format: int32 */
+            active_min?: number | null;
+            /**
+             * Format: int32
+             * @description Deux fournées : minutes de plus au total.
+             */
+            added_min?: number | null;
+            /**
+             * Format: int32
+             * @description Moins de boîtes : celles qu'on garde.
+             */
+            boxes?: number | null;
+            /** @description Une partie à côté : les ingrédients qui sortent de la cuve. */
+            ingredients?: string[];
+            /** @description Prêt-à-cuire : l'article de la liste de courses et le remplacement à choisir. */
+            key?: string | null;
+            kind: components["schemas"]["FixKind"];
+            /**
+             * Format: int32
+             * @description Prêt-à-cuire : écart de prix de l'article (positif : plus cher) ; nul sans prix connu.
+             */
+            price_delta_cents?: number | null;
+            /**
+             * Format: int32
+             * @description Minutes actives gagnées ce soir.
+             */
+            saved_min?: number | null;
+            /**
+             * Format: uuid
+             * @description Le créneau qu'elle change.
+             */
+            slot: string;
+            /** Format: uuid */
+            substitution?: string | null;
+            /** @description En français, affichable tel quel ; c'est aussi ce qui s'écrit dans la note du créneau. */
+            text?: string;
+            /** @description Autre variante : son libellé et ses minutes actives pour ces portions. */
+            variant?: string | null;
+        };
+        /** @description Une solution proposée sous un avertissement, à appliquer à son créneau ou à annuler. */
+        FixInput: {
+            /** @description La solution, telle que le menu l'a proposée. */
+            fix: components["schemas"]["Fix"];
+            /** @description Annuler : revenir à l'ingrédient, à la découpe du jour, à la variante par défaut ; la note perd sa ligne. */
+            undo?: boolean;
+        };
+        /**
+         * @description Sorte de solution.
+         * @enum {string}
+         */
+        FixKind: "ready_made" | "day_before" | "other_variant" | "side_cooking" | "two_batches" | "fewer_boxes";
         /** @description Aliment de la table Ciqual, apports pour 100 g (nuls si non renseignés). */
         Food: {
             /** Format: float */
@@ -2372,6 +2461,8 @@ export interface components {
              * @description Rang du plat dans le repas (deux plats le même soir).
              */
             position: number;
+            /** @description La découpe se fait la veille au soir (solution appliquée). */
+            prep_ahead: boolean;
             /**
              * Format: int32
              * @description Jours d'avance d'une phase faite avant (1 : la veille).
@@ -3096,6 +3187,8 @@ export interface components {
              * @description Les portions se calculent comme ce jour-là (plat déplacé après les courses).
              */
             portions_date?: string | null;
+            /** @description La découpe se fait la veille au soir (solution « la veille »). */
+            prep_ahead?: boolean;
             /** @description Slug d'une recette du foyer. */
             recipe: string;
             /**
@@ -3492,6 +3585,8 @@ export interface components {
             date: string;
             equipment: string[];
             exclusion?: components["schemas"]["ExclusionKind"] | null;
+            /** @description Ce qui ramène dans les clous (repas trop long, cuve trop pleine), la première en tête. */
+            fixes: components["schemas"]["Fix"][];
             /** @description Code de l'ingrédient. */
             ingredient?: string | null;
             /** @description Nom de l'ingrédient, affichable. */
@@ -3521,7 +3616,7 @@ export interface components {
          * @description Nature d'un avertissement.
          * @enum {string}
          */
-        WarningKind: "equipment_conflict" | "missing_equipment" | "exclusion" | "lunch_without_boxes" | "overlap" | "unknown_variant" | "freshness" | "budget" | "too_long";
+        WarningKind: "equipment_conflict" | "missing_equipment" | "exclusion" | "lunch_without_boxes" | "overlap" | "unknown_variant" | "freshness" | "budget" | "too_long" | "capacity";
         /** @description Prix estimé d'une semaine de courses. */
         WeekPrice: {
             /**
@@ -5917,6 +6012,57 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    apply_fix: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                week_start: string;
+                slot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FixInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Menu"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

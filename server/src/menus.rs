@@ -26,9 +26,11 @@ use crate::{
     nutrition::{self, Nutrition},
     prices::estimate::{self, SlotPrice, WeekPrice},
     recipes::{self, Recipe},
+    shopping,
     timing::{
         Timing,
-        book::{self, Book},
+        book::{self, Book, Tweak},
+        fixes::{self, Fix, FixKind, ReadyOffer, SlotTry},
     },
     types::{Aisle, ExclusionKind, IngredientState, Meal, Scope, Unit},
 };
@@ -42,6 +44,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/households/{id}/menus/{week_start}/move", post(move_slot))
         .route("/households/{id}/menus/{week_start}/freeze", post(freeze))
+        .route(
+            "/households/{id}/menus/{week_start}/slots/{slot_id}/fix",
+            post(apply_fix),
+        )
         .route("/households/{id}/agenda", get(agenda))
 }
 
@@ -198,6 +204,9 @@ pub struct SlotInput {
     /// Ingrédients du plat congelés en rentrant des courses (codes) : rappel la veille de les sortir.
     #[serde(default)]
     pub thaw: Vec<String>,
+    /// La découpe se fait la veille au soir (solution « la veille »).
+    #[serde(default)]
+    pub prep_ahead: bool,
 }
 
 /// Menu complet, tel que publié.
@@ -314,6 +323,8 @@ pub struct MenuSlot {
     pub express: bool,
     /// Temps de la variante pour les portions du créneau ; rempli à la lecture du menu.
     pub timing: Option<Timing>,
+    /// La découpe se fait la veille au soir (solution appliquée).
+    pub prep_ahead: bool,
     /// Jours d'avance d'une phase faite avant (1 : la veille).
     pub prep_days_before: i16,
     /// Portions calculées comme ce jour-là (plat déplacé).
@@ -352,6 +363,8 @@ crate::types::text_enum! {
         /// Un repas demande plus de temps actif que le foyer ne s'en donne ce jour-là, ou un plat dit express ne
         /// l'est plus pour ces portions.
         TooLong = "too_long",
+        /// Une cuve (Cookeo, Thermomix) déborde pour ces portions, ou manque de liquide.
+        Capacity = "capacity",
     }
 }
 
@@ -390,6 +403,8 @@ pub struct Warning {
     pub advance_to: Option<Day>,
     /// En français, affichable tel quel.
     pub message: String,
+    /// Ce qui ramène dans les clous (repas trop long, cuve trop pleine), la première en tête.
+    pub fixes: Vec<Fix>,
 }
 
 /// Menu complet, avec portions et avertissements.
@@ -455,6 +470,7 @@ struct SlotRow {
     portions_date: Option<Date>,
     note: Option<String>,
     thaw: Vec<String>,
+    prep_ahead: bool,
 }
 
 impl SlotRow {
@@ -641,7 +657,7 @@ async fn menu_row(db: &PgPool, household_id: Uuid, week_start: Day) -> ApiResult
 macro_rules! slot_columns {
     () => {
         "s.id, s.date, s.meal, s.position, s.recipe_id, s.variant_label, s.covers_next_lunch, s.diners,
-         s.next_lunch_covers, s.portions_date, s.note, s.thaw"
+         s.next_lunch_covers, s.portions_date, s.note, s.thaw, s.prep_ahead"
     };
 }
 
@@ -698,7 +714,7 @@ fn add(a: Portions, b: Portions) -> Portions {
     }
 }
 
-fn times(a: Portions, k: f32) -> Portions {
+pub(crate) fn times(a: Portions, k: f32) -> Portions {
     Portions {
         protein: a.protein * k,
         starch: a.starch * k,
@@ -889,6 +905,7 @@ fn slot_view(row: &SlotRow, week_start: Day, ctx: &Context) -> MenuSlot {
         eaters,
         express: variant.active_min <= EXPRESS_MAX_MIN,
         timing: None,
+        prep_ahead: row.prep_ahead,
         prep_days_before: variant.prep_days_before,
         portions_date: row.portions_date.map(Day),
         note: row.note.clone(),
@@ -931,6 +948,7 @@ fn warning(kind: WarningKind, date: Day, meal: Meal, slots: Vec<Uuid>, message: 
         keeps_days: None,
         advance_to: None,
         message,
+        fixes: Vec::new(),
     }
 }
 
@@ -1259,12 +1277,14 @@ async fn compute(db: &PgPool, household_id: Uuid, menu: MenuRow) -> ApiResult<Me
     })
 }
 
-/// Les temps de chaque plat pour ses portions (badge express compris), et les repas qui dépassent le temps que le
-/// foyer s'accorde ce jour-là. Une phase faite à l'avance compte pour le dîner de la veille.
+/// Les temps de chaque plat pour ses portions (badge express compris), les repas qui dépassent le temps que le
+/// foyer s'accorde ce jour-là (une phase faite à l'avance compte pour le dîner de la veille) et les cuves trop
+/// pleines. `with_fixes` : chaque avertissement porte ses solutions (la page du menu).
 pub(crate) async fn time_slots(
     db: &PgPool,
     household_id: Uuid,
     slots: &mut [MenuSlot],
+    with_fixes: bool,
 ) -> ApiResult<Vec<Warning>> {
     if slots.is_empty() {
         return Ok(Vec::new());
@@ -1272,18 +1292,19 @@ pub(crate) async fn time_slots(
     let mut slugs: Vec<&str> = slots.iter().map(|s| s.recipe.slug.as_str()).collect();
     slugs.sort_unstable();
     slugs.dedup();
-    let book = Book::load(db, household_id, &slugs).await?;
+    let mut book = Book::load(db, household_id, &slugs).await?;
     let mut weeks: Vec<Day> = slots.iter().map(|s| s.week_start).collect();
     weeks.sort_unstable();
     weeks.dedup();
     let swaps = book::swaps(db, household_id, &weeks).await?;
     for slot in slots.iter_mut() {
-        let timing = book.timing(
+        let timing = book.timing_with(
             &slot.recipe.slug,
             Some(&slot.variant.label),
             &slot.scale,
             slot.next_lunch_covers,
             swaps.get(&slot.week_start),
+            &slot_tweak(slot),
         );
         if let Some(t) = &timing {
             slot.express = t.express;
@@ -1293,12 +1314,152 @@ pub(crate) async fn time_slots(
         slot.timing = timing;
     }
     let limits = households::evening_limits(db, household_id).await?;
-    Ok(too_long(slots, limits.as_deref(), &book))
+    let (mut warnings, needs) = too_long(slots, limits.as_deref(), &book);
+    let mut full = capacity(slots);
+    if with_fixes && (!warnings.is_empty() || !full.is_empty()) {
+        let owned: HashSet<String> = sqlx::query_scalar(
+            "SELECT equipment_code FROM household_equipment WHERE household_id = $1",
+        )
+        .bind(household_id)
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .collect();
+        let mut offers: HashMap<Day, HashMap<String, Vec<ReadyOffer>>> = HashMap::new();
+        if !warnings.is_empty() {
+            for week in &weeks {
+                offers.insert(
+                    *week,
+                    ready_offers(db, household_id, *week, &mut book).await?,
+                );
+            }
+        }
+        let by_id: HashMap<Uuid, &MenuSlot> = slots.iter().map(|s| (s.id, s)).collect();
+        let none = HashMap::new();
+        for (warning, need) in warnings.iter_mut().zip(&needs) {
+            for id in &need.slots {
+                let Some(slot) = by_id.get(id) else { continue };
+                let Some(now) = &slot.timing else { continue };
+                let attempt = slot_try(slot, now, swaps.get(&slot.week_start));
+                warning.fixes.extend(fixes::time_fixes(
+                    &book,
+                    &attempt,
+                    need.excess,
+                    need.eve_room,
+                    offers.get(&slot.week_start).unwrap_or(&none),
+                    &owned,
+                ));
+            }
+        }
+        for warning in &mut full {
+            let Some(slot) = warning.slots.first().and_then(|id| by_id.get(id)) else {
+                continue;
+            };
+            let Some(now) = &slot.timing else { continue };
+            if fixes::overflow(now).is_some() {
+                let attempt = slot_try(slot, now, swaps.get(&slot.week_start));
+                warning.fixes = fixes::capacity_fixes(&book, &attempt);
+            }
+        }
+        warnings.extend(full);
+    } else {
+        warnings.extend(full);
+    }
+    Ok(warnings)
+}
+
+/// Ce qui est déjà appliqué à un créneau.
+fn slot_tweak(slot: &MenuSlot) -> Tweak {
+    Tweak {
+        prep_ahead: slot.prep_ahead,
+        ..Tweak::default()
+    }
+}
+
+fn slot_try<'a>(
+    slot: &'a MenuSlot,
+    now: &'a Timing,
+    swaps: Option<&'a book::Swaps>,
+) -> SlotTry<'a> {
+    SlotTry {
+        slot: slot.id,
+        slug: &slot.recipe.slug,
+        label: &slot.variant.label,
+        scale: &slot.scale,
+        boxes: slot.next_lunch_covers,
+        servings: slot.servings,
+        swaps,
+        tweak: slot_tweak(slot),
+        now,
+    }
+}
+
+/// Les remplacements prêt-à-cuire de la liste de courses d'un menu, par article : une forme achetée prête (pas
+/// fraîche), sur un article ni coché (on ne jette pas ce qui est acheté) ni déjà remplacé.
+async fn ready_offers(
+    db: &PgPool,
+    household_id: Uuid,
+    week_start: Day,
+    book: &mut Book,
+) -> ApiResult<HashMap<String, Vec<ReadyOffer>>> {
+    let list = shopping::list(db, household_id, week_start).await?;
+    let codes: Vec<String> = list
+        .items
+        .iter()
+        .flat_map(|i| i.substitutes.iter().map(|o| o.ingredient.clone()))
+        .collect();
+    book.load_ingredients(db, &codes).await?;
+    let mut out: HashMap<String, Vec<ReadyOffer>> = HashMap::new();
+    for item in &list.items {
+        if item.manual || item.checked || item.substitution.is_some() {
+            continue;
+        }
+        for offer in &item.substitutes {
+            let Some(state) = offer
+                .substitute_state
+                .filter(|s| *s != IngredientState::Fresh)
+            else {
+                continue;
+            };
+            let factor = match (offer.qty, item.qty) {
+                (Some(a), Some(b)) if b > 0.0 => a / b,
+                _ => 1.0,
+            };
+            out.entry(item.key.clone()).or_default().push(ReadyOffer {
+                substitution: offer.id,
+                label: offer.label.clone(),
+                swap: book::Swap {
+                    substitution_id: offer.id,
+                    state: Some(state),
+                    factor,
+                    ingr: book
+                        .ingredients
+                        .get(&offer.ingredient)
+                        .copied()
+                        .unwrap_or_default(),
+                },
+                price_delta_cents: offer.price_cents.zip(item.price_cents).map(|(a, b)| a - b),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Ce qu'un repas trop long demande : les minutes à gagner, ses plats, et la place qui reste la veille au soir
+/// (`None` : pas de limite).
+struct Need {
+    excess: i16,
+    slots: Vec<Uuid>,
+    eve_room: Option<i16>,
 }
 
 /// Repas trop longs : au-delà de la limite du jour quand le foyer en a réglé une ; sans réglage, les plats dits
 /// express (étiquette) qui ne le sont plus pour leurs portions.
-fn too_long(slots: &[MenuSlot], limits: Option<&[Option<i16>]>, book: &Book) -> Vec<Warning> {
+fn too_long(
+    slots: &[MenuSlot],
+    limits: Option<&[Option<i16>]>,
+    book: &Book,
+) -> (Vec<Warning>, Vec<Need>) {
     let active = |s: &MenuSlot| {
         s.timing
             .as_ref()
@@ -1306,6 +1467,7 @@ fn too_long(slots: &[MenuSlot], limits: Option<&[Option<i16>]>, book: &Book) -> 
     };
     let eve = |s: &MenuSlot| s.timing.as_ref().map_or(0, |t| t.eve_active_min);
     let mut out = Vec::new();
+    let mut needs = Vec::new();
     let Some(limits) = limits else {
         for s in slots {
             if book.tagged_express(&s.recipe.slug) && !s.express {
@@ -1321,53 +1483,128 @@ fn too_long(slots: &[MenuSlot], limits: Option<&[Option<i16>]>, book: &Book) -> 
                         s.servings
                     ),
                 ));
+                needs.push(Need {
+                    excess: active(s) - EXPRESS_MAX_MIN,
+                    slots: vec![s.id],
+                    eve_room: None,
+                });
             }
         }
-        return out;
+        return (out, needs);
     };
     // Par repas : les plats du repas, et pour un dîner ce que les plats du lendemain font la veille.
-    /// Le repas, ses créneaux, ses minutes actives, celles qu'il fait pour le lendemain.
-    type MealTime = (Meal, Vec<Uuid>, i16, i16);
+    /// Le repas, ses créneaux, ses minutes actives, celles qu'il fait pour le lendemain, ses propres plats.
+    type MealTime = (Meal, Vec<Uuid>, i16, i16, Vec<Uuid>);
     let mut meals: BTreeMap<(Day, u8), MealTime> = BTreeMap::new();
     for s in slots {
-        let entry = meals
-            .entry((s.date, meal_order(s.meal)))
-            .or_insert((s.meal, Vec::new(), 0, 0));
+        let entry = meals.entry((s.date, meal_order(s.meal))).or_insert((
+            s.meal,
+            Vec::new(),
+            0,
+            0,
+            Vec::new(),
+        ));
         entry.1.push(s.id);
+        entry.4.push(s.id);
         entry.2 += active(s);
         if eve(s) > 0 {
             let before = meals
                 .entry((s.date.plus(-1), meal_order(Meal::Dinner)))
-                .or_insert((Meal::Dinner, Vec::new(), 0, 0));
+                .or_insert((Meal::Dinner, Vec::new(), 0, 0, Vec::new()));
             before.1.push(s.id);
             before.3 += eve(s);
         }
     }
-    for ((date, _), (meal, ids, own, ahead)) in meals {
-        let Some(limit) = limits.get(date.weekday_index()).copied().flatten() else {
+    let limit_of = |date: Day| limits.get(date.weekday_index()).copied().flatten();
+    for ((date, _), (meal, ids, own, ahead, mine)) in &meals {
+        let Some(limit) = limit_of(*date) else {
             continue;
         };
         let total = own + ahead;
         if total <= limit {
             continue;
         }
-        let ahead_text = if ahead > 0 {
+        let ahead_text = if *ahead > 0 {
             format!(" (dont {ahead} min pour le lendemain)")
         } else {
             String::new()
         };
         out.push(warning(
             WarningKind::TooLong,
-            date,
-            meal,
-            ids,
+            *date,
+            *meal,
+            ids.clone(),
             format!(
                 "{} : {total} min actives{ahead_text}, {limit} prévues.",
                 date.french()
             ),
         ));
+        let before = date.plus(-1);
+        let eve_room = limit_of(before).map(|l| {
+            let used = meals
+                .get(&(before, meal_order(Meal::Dinner)))
+                .map_or(0, |m| m.2 + m.3);
+            l - used
+        });
+        needs.push(Need {
+            excess: total - limit,
+            slots: mine.clone(),
+            eve_room,
+        });
+    }
+    (out, needs)
+}
+
+/// Cuves trop pleines, ou qui manquent de liquide, pour les portions du créneau.
+fn capacity(slots: &[MenuSlot]) -> Vec<Warning> {
+    let mut out = Vec::new();
+    for s in slots {
+        let Some(t) = &s.timing else { continue };
+        let litres = |l: f32| format!("{l:.1}").replace('.', ",");
+        if let Some((b, fill, max)) = fixes::overflow(t) {
+            out.push(warning(
+                WarningKind::Capacity,
+                s.date,
+                s.meal,
+                vec![s.id],
+                format!(
+                    "{} : {} trop plein, {} L pour {} L.",
+                    s.recipe.title,
+                    vessel_name(b.vessel),
+                    litres(fill),
+                    litres(max)
+                ),
+            ));
+        }
+        for b in &t.batches {
+            if let Some(missing) = b.liquid_missing_ml {
+                out.push(warning(
+                    WarningKind::Capacity,
+                    s.date,
+                    s.meal,
+                    vec![s.id],
+                    format!(
+                        "{} : {missing} ml de liquide en plus au moins dans le {}.",
+                        s.recipe.title,
+                        vessel_name(b.vessel)
+                    ),
+                ));
+            }
+        }
     }
     out
+}
+
+fn vessel_name(vessel: crate::timing::Vessel) -> &'static str {
+    use crate::timing::Vessel;
+    match vessel {
+        Vessel::Cookeo6l => "Cookeo",
+        Vessel::ThermomixTm6 => "Thermomix",
+        Vessel::Wok => "wok",
+        Vessel::SautePan => "sauteuse",
+        Vessel::FryingPan => "poêle",
+        Vessel::OvenTray => "plaque du four",
+    }
 }
 
 /// Le menu tel que l'API le rend : chiffré, ses apports pour qui le lit, avec l'avertissement de plafond s'il est dépassé.
@@ -1380,7 +1617,7 @@ async fn read_priced(
     let mut menu = read(db, household_id, week_start).await?;
     estimate::price_menu(db, household_id, &mut menu).await?;
     nutrition::nutrition_slots(db, household_id, user, &mut menu.slots).await?;
-    let too_long = time_slots(db, household_id, &mut menu.slots).await?;
+    let too_long = time_slots(db, household_id, &mut menu.slots, true).await?;
     menu.warnings.extend(too_long);
     menu.warnings.sort_by_key(|w| (w.date, meal_order(w.meal)));
     if let Some(price) = menu.price.as_ref().filter(|p| p.over_budget == Some(true))
@@ -1523,6 +1760,7 @@ pub(crate) async fn save(
         portions_date: Option<Day>,
         note: Option<String>,
         thaw: Vec<String>,
+        prep_ahead: bool,
     }
     let mut prepared = Vec::with_capacity(input.slots.len());
     for slot in &input.slots {
@@ -1563,6 +1801,7 @@ pub(crate) async fn save(
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned),
             thaw: slot.thaw.clone(),
+            prep_ahead: slot.prep_ahead,
         });
     }
 
@@ -1590,8 +1829,8 @@ pub(crate) async fn save(
             .or_default();
         sqlx::query(
             "INSERT INTO menu_slots (id, menu_id, date, meal, position, recipe_id, variant_label, covers_next_lunch,
-                                     diners, next_lunch_covers, portions_date, note, thaw)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                                     diners, next_lunch_covers, portions_date, note, thaw, prep_ahead)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(Uuid::now_v7())
         .bind(menu_id)
@@ -1606,6 +1845,7 @@ pub(crate) async fn save(
         .bind(slot.portions_date.map(|d| d.0))
         .bind(&slot.note)
         .bind(&slot.thaw)
+        .bind(slot.prep_ahead)
         .execute(&mut *conn)
         .await?;
         *position += 1;
@@ -1927,6 +2167,144 @@ pub async fn freeze(
         .map(Json)
 }
 
+/// Une solution proposée sous un avertissement, à appliquer à son créneau ou à annuler.
+#[derive(Deserialize, ToSchema)]
+pub struct FixInput {
+    /// La solution, telle que le menu l'a proposée.
+    pub fix: Fix,
+    /// Annuler : revenir à l'ingrédient, à la découpe du jour, à la variante par défaut ; la note perd sa ligne.
+    #[serde(default)]
+    pub undo: bool,
+}
+
+/// Applique une solution à un créneau (ou l'annule). Prêt-à-cuire : le remplacement est choisi sur la liste de
+/// courses, comme d'un téléphone ; la veille : la découpe passe la veille au soir ; autre variante : la variante du
+/// créneau ; et toutes : la solution s'écrit dans la note du créneau. La recette ne change pas.
+#[utoipa::path(
+    post,
+    path = "/api/v1/households/{id}/menus/{week_start}/slots/{slot_id}/fix",
+    tag = "menus",
+    params(("id" = Uuid, Path), ("week_start" = String, Path, format = Date), ("slot_id" = Uuid, Path)),
+    request_body = FixInput,
+    responses(
+        (status = 200, body = Menu),
+        (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    )
+)]
+pub async fn apply_fix(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((id, week_start, slot_id)): Path<(Uuid, Day, Uuid)>,
+    Json(body): Json<FixInput>,
+) -> ApiResult<Json<Menu>> {
+    caller.require(&state.db, id, Scope::MenusWrite).await?;
+    let menu = menu_row(&state.db, id, week_start).await?;
+    let note: Option<Option<String>> =
+        sqlx::query_scalar("SELECT note FROM menu_slots WHERE id = $1 AND menu_id = $2")
+            .bind(slot_id)
+            .bind(menu.id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(note) = note else {
+        return Err(ApiError::not_found());
+    };
+    let fix = &body.fix;
+    if fix.slot != slot_id {
+        return Err(ApiError::invalid("La solution est celle d'un autre plat."));
+    }
+    let text = fix.text.trim();
+    if text.chars().count() > 200 {
+        return Err(ApiError::invalid("Une solution tient en 200 caractères."));
+    }
+    match fix.kind {
+        FixKind::ReadyMade => {
+            let (Some(key), Some(substitution)) = (&fix.key, fix.substitution) else {
+                return Err(ApiError::invalid(
+                    "Un prêt-à-cuire dit l'article et le remplacement.",
+                ));
+            };
+            let checked: Option<bool> = sqlx::query_scalar(
+                "SELECT checked FROM shopping_items WHERE menu_id = $1 AND key = $2",
+            )
+            .bind(menu.id)
+            .bind(key)
+            .fetch_optional(&state.db)
+            .await?;
+            if !body.undo && checked == Some(true) {
+                return Err(ApiError::invalid(
+                    "Déjà acheté : on garde ce qui est dans le panier.",
+                ));
+            }
+            let op = shopping::ShoppingOp {
+                op_id: Uuid::now_v7(),
+                at: time::OffsetDateTime::now_utc(),
+                week_start,
+                kind: shopping::OpKind::Substitute,
+                key: key.clone(),
+                label: None,
+                qty: None,
+                unit: None,
+                aisle: None,
+                block: None,
+                substitution_id: (!body.undo).then_some(substitution),
+            };
+            shopping::run_ops(&state, id, caller.user_id(), &[op]).await?;
+        }
+        FixKind::DayBefore => {
+            sqlx::query("UPDATE menu_slots SET prep_ahead = $2 WHERE id = $1")
+                .bind(slot_id)
+                .bind(!body.undo)
+                .execute(&state.db)
+                .await?;
+        }
+        FixKind::OtherVariant => {
+            let label = fix
+                .variant
+                .as_deref()
+                .ok_or_else(|| ApiError::invalid("Une autre variante dit laquelle."))?;
+            let known: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM menu_slots s JOIN recipe_variants v ON v.recipe_id = s.recipe_id
+                                WHERE s.id = $1 AND v.label = $2)",
+            )
+            .bind(slot_id)
+            .bind(label)
+            .fetch_one(&state.db)
+            .await?;
+            if !known {
+                return Err(ApiError::invalid(format!("Variante inconnue « {label} ».")));
+            }
+            sqlx::query("UPDATE menu_slots SET variant_label = $2 WHERE id = $1")
+                .bind(slot_id)
+                .bind((!body.undo).then_some(label))
+                .execute(&state.db)
+                .await?;
+        }
+        FixKind::SideCooking | FixKind::TwoBatches | FixKind::FewerBoxes => {}
+    }
+    // La note du créneau : une ligne par solution appliquée.
+    let mut lines: Vec<&str> = note
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty() && l.trim() != text)
+        .collect();
+    if !body.undo && !text.is_empty() {
+        lines.push(text);
+    }
+    let note = (!lines.is_empty()).then(|| lines.join("\n"));
+    sqlx::query("UPDATE menu_slots SET note = $2 WHERE id = $1")
+        .bind(slot_id)
+        .bind(note)
+        .execute(&state.db)
+        .await?;
+    state.notify(id, "menu", Some(week_start), None);
+    read_priced(&state.db, id, week_start, caller.user_id())
+        .await
+        .map(Json)
+}
+
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AgendaQuery {
@@ -1984,7 +2362,7 @@ pub async fn agenda(
     }
     slots.sort_by_key(|s| (s.date, meal_order(s.meal), s.week_start, s.position));
     nutrition::nutrition_slots(&state.db, id, caller.user_id(), &mut slots).await?;
-    let too_long = time_slots(&state.db, id, &mut slots).await?;
+    let too_long = time_slots(&state.db, id, &mut slots, false).await?;
     warnings.extend(too_long.into_iter().filter(|w| in_range(w.date)));
     warnings.sort_by_key(|w| (w.date, meal_order(w.meal)));
     let mut slugs: Vec<&str> = slots.iter().map(|s| s.recipe.slug.as_str()).collect();

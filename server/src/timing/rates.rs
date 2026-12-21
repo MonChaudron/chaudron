@@ -54,10 +54,12 @@ pub fn default_fill(vessel: Vessel) -> Option<FillRule> {
         Vessel::Cookeo6l => Some(FillRule {
             max_fill_l: 4.0,
             max_fill_swelling_l: 3.0,
+            min_liquid_ml: Some(250.0),
         }),
         Vessel::ThermomixTm6 => Some(FillRule {
             max_fill_l: 2.2,
             max_fill_swelling_l: 2.2,
+            min_liquid_ml: None,
         }),
         _ => None,
     }
