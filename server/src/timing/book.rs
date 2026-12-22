@@ -470,6 +470,27 @@ impl Book {
         ))
     }
 
+    /// Les phases d'une variante et le temps de chaque écran au barème seul, pour ces portions ; nul sans données
+    /// de temps.
+    pub(crate) fn screens(
+        &self,
+        slug: &str,
+        label: Option<&str>,
+        scale: &Portions,
+        swaps: Option<&Swaps>,
+    ) -> Option<(&[PhaseTime], Vec<Vec<compute::Screen>>)> {
+        let phases = self.variant(slug, label)?.phases.as_deref()?;
+        let lines: Vec<LineMass> = self
+            .lines
+            .get(slug)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|l| self.mass(l, scale, swaps))
+            .collect();
+        Some((phases, compute::screens(phases, &lines, &self.fill)))
+    }
+
     /// Une variante (la variante par défaut sans libellé).
     pub(crate) fn variant(&self, slug: &str, label: Option<&str>) -> Option<&TVariant> {
         let label = label.or_else(|| self.defaults.get(slug).map(String::as_str))?;

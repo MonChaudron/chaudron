@@ -521,6 +521,74 @@
         }
       }
     },
+    "/api/v1/community/ingredients/{id}/prep": {
+      "put": {
+        "tags": [
+          "communauté"
+        ],
+        "summary": "Corrige le barème de découpe d'un ingrédient (remplace les quatre valeurs). Admin de l'instance.",
+        "operationId": "correct_prep",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngredientPrep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngredientPrep"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/community/ingredients/{id}/price-links/{state}": {
       "put": {
         "tags": [
@@ -1140,6 +1208,35 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/community/timing": {
+      "get": {
+        "tags": [
+          "communauté"
+        ],
+        "summary": "Écarts du barème mesurés sur toutes les cuissons, et ingrédients découpés sans barème. Admin de l'instance.",
+        "operationId": "timing_review",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimingReview"
+                }
+              }
+            }
+          },
+          "403": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4049,6 +4146,54 @@
         }
       }
     },
+    "/api/v1/households/{id}/recipes/{slug}/measured": {
+      "get": {
+        "tags": [
+          "cuisson"
+        ],
+        "summary": "Temps réel des dernières cuissons de la recette, à côté du calculé.",
+        "operationId": "read_measured",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeMeasures"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/households/{id}/recipes/{slug}/nutrition": {
       "get": {
         "tags": [
@@ -6169,6 +6314,64 @@
           }
         }
       },
+      "CookingMeasure": {
+        "type": "object",
+        "description": "Une cuisson mesurée de la recette.",
+        "required": [
+          "ended_at",
+          "variant",
+          "servings",
+          "computed_min",
+          "measured_min",
+          "phases"
+        ],
+        "properties": {
+          "computed_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calculé pour ces portions, service compris, en minutes."
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "meal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Meal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "measured_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Réel, en minutes ; ce qui n'a pas été mesuré y compte pour le calculé."
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhaseMeasure"
+            }
+          },
+          "servings": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "variant": {
+            "type": "string"
+          }
+        }
+      },
       "CookingMode": {
         "type": "string",
         "description": "`fast` : une étape par phase ; `guided` : un écran par geste.",
@@ -6314,6 +6517,34 @@
           "grate",
           "shape"
         ]
+      },
+      "CutGap": {
+        "type": "object",
+        "description": "Écart d'une coupe, sur les écrans de découpe qui n'en ont qu'une.",
+        "required": [
+          "cut",
+          "count",
+          "measured_s",
+          "computed_s"
+        ],
+        "properties": {
+          "computed_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Au barème seul."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cut": {
+            "$ref": "#/components/schemas/Cut"
+          },
+          "measured_s": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       },
       "CutLine": {
         "type": "object",
@@ -7167,7 +7398,8 @@
           "locale",
           "role",
           "users",
-          "prep_pace"
+          "prep_pace",
+          "measured_cookings"
         ],
         "properties": {
           "active_max_min": {
@@ -7190,6 +7422,11 @@
           },
           "locale": {
             "type": "string"
+          },
+          "measured_cookings": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cuissons mesurées (le rythme se calcule à partir de 3)."
           },
           "name": {
             "type": "string"
@@ -7542,6 +7779,46 @@
           }
         }
       },
+      "IngredientGap": {
+        "type": "object",
+        "description": "Écart d'un ingrédient, sur les écrans de découpe qui n'ont que lui, et son barème.",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "count",
+          "measured_s",
+          "computed_s",
+          "prep"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "computed_s": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "measured_s": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prep": {
+            "$ref": "#/components/schemas/IngredientPrep"
+          }
+        }
+      },
       "IngredientPrep": {
         "type": "object",
         "description": "Barème d'un ingrédient pour la découpe ; tout est facultatif.",
@@ -7573,6 +7850,27 @@
             ],
             "format": "float",
             "description": "Parage (laver, éplucher, parer), en secondes par kilo."
+          }
+        }
+      },
+      "IngredientRef": {
+        "type": "object",
+        "description": "Un ingrédient découpé dans une recette, sans barème.",
+        "required": [
+          "id",
+          "code",
+          "name"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -8109,6 +8407,34 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "MeasureSummary": {
+        "type": "object",
+        "description": "L'écart des dernières cuissons (5 au plus) : médianes du réel et du calculé.",
+        "required": [
+          "count",
+          "computed_min",
+          "measured_min",
+          "notable"
+        ],
+        "properties": {
+          "computed_min": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "measured_min": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "notable": {
+            "type": "boolean",
+            "description": "Plus de 25 % d'écart : la recette le dit (« chez vous : 62 min, calculé : 45 »)."
           }
         }
       },
@@ -9060,6 +9386,30 @@
           }
         }
       },
+      "PhaseMeasure": {
+        "type": "object",
+        "description": "Une phase de la cuisson : son temps calculé et son temps réel (nul : pas passée, ou faite la veille).",
+        "required": [
+          "title",
+          "computed_s"
+        ],
+        "properties": {
+          "computed_s": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "measured_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "PortionKind": {
         "type": "string",
         "description": "La portion décrite : celle du membre relié au compte, ou une portion standard.",
@@ -9696,6 +10046,33 @@
           },
           "unit": {
             "$ref": "#/components/schemas/Unit"
+          }
+        }
+      },
+      "RecipeMeasures": {
+        "type": "object",
+        "description": "Temps réel d'une recette chez le foyer.",
+        "required": [
+          "cookings"
+        ],
+        "properties": {
+          "cookings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CookingMeasure"
+            },
+            "description": "Les dernières cuissons, la plus récente d'abord."
+          },
+          "summary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MeasureSummary",
+                "description": "Nul sans cuisson mesurée."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -11191,6 +11568,35 @@
             "type": "integer",
             "format": "int32",
             "description": "Minutes du début au service, boîtes comprises."
+          }
+        }
+      },
+      "TimingReview": {
+        "type": "object",
+        "description": "« À revoir › Temps » : les écarts mesurés sur toutes les cuissons de l'instance, et ce qui manque au barème.",
+        "required": [
+          "cuts",
+          "ingredients",
+          "missing"
+        ],
+        "properties": {
+          "cuts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutGap"
+            }
+          },
+          "ingredients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngredientGap"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngredientRef"
+            }
           }
         }
       },

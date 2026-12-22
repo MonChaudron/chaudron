@@ -160,6 +160,25 @@ export function timingMinutes(t: TimingLike): { active: number; total: number } 
   return { active: upTo5(t.active_min), total: upTo5(t.total_min) };
 }
 
+/** L'écart des dernières cuissons d'une recette (`RecipeMeasures.summary`). */
+export type MeasureSummaryLike = { count: number; computed_min: number; measured_min: number; notable: boolean };
+
+/** « Chez vous : 62 min, calculé : 45 min » quand l'écart dépasse 25 % ; sinon rien. Le calculé s'arrondit comme
+ * ailleurs, le réel se dit à la minute. */
+export function measuredText(summary: MeasureSummaryLike | null | undefined): string | null {
+  if (!summary?.notable) return null;
+  return `Chez vous : ${summary.measured_min} min, calculé : ${upTo5(summary.computed_min)} min`;
+}
+
+/** Le rythme de découpe du foyer, tiré de ses cuissons mesurées (calculé à partir de 3). */
+export function paceText(pace: number, cookings: number): string {
+  if (cookings < 3) return `Pas encore mesuré : il faut 3 cuissons suivies sur l’Echo Show (encore ${3 - cookings}).`;
+  const measured = `(${cookings} cuissons mesurées)`;
+  const percent = Math.round(Math.abs(pace - 1) * 100);
+  if (percent < 5) return `Au rythme du barème ${measured}.`;
+  return `Découpe ${percent} % plus ${pace > 1 ? 'lente' : 'rapide'} que le barème ${measured}.`;
+}
+
 /** Temps actif maximal de chaque soir, du lundi au dimanche (`null` : sans limite ce soir-là). */
 export type Limits = (number | null)[];
 

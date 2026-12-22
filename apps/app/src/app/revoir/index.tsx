@@ -10,6 +10,7 @@ import { Body, Card, ErrorText, LinkButton, Loading, Row, Screen, Stack, Title }
 import { ReviewFeedback } from '../../ui/review';
 import { PricesAdmin } from '../../ui/prices-admin';
 import { SubstitutionsAdmin } from '../../ui/substitutions';
+import { TimingAdmin } from '../../ui/timing-admin';
 
 const when = (iso: string) => new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long' }).format(new Date(iso));
 
@@ -47,6 +48,7 @@ export default function Review() {
           </View>
           <SubstitutionsAdmin />
           <PricesAdmin />
+          <TimingAdmin />
         </Stack>
       ) : null}
     </Screen>

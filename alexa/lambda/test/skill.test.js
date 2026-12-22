@@ -235,8 +235,12 @@ test('cuisiner : commencer, suivant, détaille, accélère, précédent, la fin'
   assert.equal(r.texte, 'La viande, geste 1 sur 2. Feu vif.');
   r = await s.dire('FastModeIntent');
   assert.match(r.texte, /^En mode rapide\. Étape 3 sur 3, Servir\. Coriandre\. C’était la dernière étape/);
+  const avant = api.etat.appels.length;
   r = await s.dire('AMAZON.NextIntent');
   assert.equal(r.texte, 'C’était la dernière étape. Bon appétit !');
+  // La fin est dite au serveur (la même place, encore) : la cuisson reste ouverte.
+  assert.deepEqual(api.etat.appels.slice(avant).filter((a) => a === 'cuisiner'), ['cuisiner']);
+  assert.equal(api.etat.cuisson.phase, 2);
   r = await s.dire('GoToStepIntent', { numero: '1' });
   assert.match(r.texte, /^Étape 1 sur 3/);
 

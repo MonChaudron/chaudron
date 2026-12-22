@@ -9,6 +9,7 @@ import {
   presenceSummary,
   roles,
   space,
+  paceText,
   weekdayLimitText,
 } from '@chaudron/domain';
 import { Redirect, Stack as Router, useRouter } from 'expo-router';
@@ -134,6 +135,11 @@ function Household({ id, me, onLeft }: { id: string; me: string; onLeft: () => P
           <Budget householdId={id} cents={data.weekly_budget_cents ?? null} owner={owner} onChanged={household.reload} />
 
           <EveningTime householdId={id} limits={data.active_max_min ?? null} owner={owner} onChanged={household.reload} />
+          <Card>
+            <Title level={2}>Rythme de découpe</Title>
+            <Body tone="muted" size={16}>{paceText(data.prep_pace, data.measured_cookings)}</Body>
+            <Body tone="muted" size={15}>Calculé à partir de vos cuissons suivies pas à pas : les temps de découpe des menus en tiennent compte.</Body>
+          </Card>
 
           <Accounts
             householdId={id}

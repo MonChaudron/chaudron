@@ -1029,3 +1029,393 @@ async fn note_ecrite(db: PgPool) {
     let response = apply_fix(&mut alice, home, &fake, false).await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
 }
+
+// Temps réel (PR D) : la cuisson partagée mesure chaque phase, le foyer prend son rythme de découpe, la recette dit
+// l'écart quand il dépasse 25 %, et l'admin voit les écarts du barème pour le corriger.
+
+/// Trois phases fixes : 10 min, 10 min, puis servir (0) ; 23 min avec le service.
+fn trois_temps() -> Value {
+    json!({
+        "title": "Trois temps",
+        "ingredients": [{"ingredient": "rice", "qty": 50, "unit": "g", "role": "starch"}],
+        "variants": [{"label": "Casserole", "active_min": 20, "total_min": 20, "phases": [
+            {"title": "Préparer", "text": "Tout prêt.", "time": {"kind": "fixed", "active_s": 600}},
+            {"title": "Cuire", "text": "À feu doux.", "time": {"kind": "fixed", "active_s": 600}},
+            {"title": "Servir", "text": "À table.", "time": {"kind": "fixed", "active_s": 0}},
+        ]}],
+    })
+}
+
+/// Comment la cuisson finit : sans le dire, terminée, ou la dernière place demandée encore (« suivant »).
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    No,
+    Delete,
+    Again,
+}
+
+/// Une cuisson passée de `recipe` : chaque position, et il y a combien de minutes on y est arrivé ; la dernière
+/// position est prise maintenant, sauf si la fin est dite (maintenant).
+async fn cook(
+    alice: &mut Browser,
+    db: &PgPool,
+    home: Uuid,
+    recipe: &str,
+    positions: &[(i64, Option<i64>, i64)],
+    end: End,
+) {
+    let url = format!("/api/v1/households/{home}/cooking");
+    let (last, before) = positions.split_last().unwrap();
+    let start = before.first().map_or(0, |p| p.2);
+    for (phase, step, minutes) in before {
+        let body = json!({"recipe": recipe, "mode": "guided", "phase": phase, "step": step});
+        let response = alice.put(&url, body).await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+        sqlx::query(
+            "UPDATE cooking_marks SET at = now() - make_interval(mins => $1)
+             WHERE at = (SELECT max(at) FROM cooking_marks)",
+        )
+        .bind(*minutes as i32)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE cooking_sessions SET started_at = now() - make_interval(mins => $1)")
+        .bind(start as i32 + 1)
+        .execute(db)
+        .await
+        .unwrap();
+    let body = json!({"recipe": recipe, "mode": "guided", "phase": last.0, "step": last.1});
+    let response = alice.put(&url, body.clone()).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    if end != End::No {
+        sqlx::query(
+            "UPDATE cooking_marks SET at = at - make_interval(mins => $1)
+             WHERE at = (SELECT max(at) FROM cooking_marks)",
+        )
+        .bind(last.2 as i32)
+        .execute(db)
+        .await
+        .unwrap();
+        if end == End::Delete {
+            assert_eq!(alice.delete(&url).await.status, StatusCode::NO_CONTENT);
+        } else {
+            let response = alice.put(&url, body).await;
+            assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+        }
+    }
+    // La cuisson suivante en est une autre.
+    sqlx::query("DELETE FROM cooking_sessions")
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+async fn measured(alice: &mut Browser, home: Uuid, slug: &str) -> Value {
+    let response = alice
+        .get(&format!(
+            "/api/v1/households/{home}/recipes/{slug}/measured"
+        ))
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    response.json
+}
+
+fn phase_seconds(cooking: &Value) -> Vec<Value> {
+    cooking["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["measured_s"].clone())
+        .collect()
+}
+
+#[sqlx::test]
+async fn duree_par_phase(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "trois", trois_temps()).await;
+    // Préparer 12 min, cuire 10, servir 5 : la fin est dite.
+    cook(
+        &mut alice,
+        &db,
+        home,
+        "trois",
+        &[(0, None, 27), (1, None, 15), (2, None, 5)],
+        End::Delete,
+    )
+    .await;
+    let read = measured(&mut alice, home, "trois").await;
+    let cooking = &read["cookings"][0];
+    assert_eq!(
+        phase_seconds(cooking),
+        vec![json!(720), json!(600), json!(300)],
+        "{read}"
+    );
+    assert_eq!(cooking["phases"][0]["computed_s"], 600);
+    assert_eq!(cooking["phases"][0]["title"], "Préparer");
+    assert_eq!(cooking["computed_min"], 23);
+    assert_eq!(cooking["measured_min"], 30, "23 min + 2 + 5");
+}
+
+#[sqlx::test]
+async fn fin_dite_par_suivant(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "trois", trois_temps()).await;
+    // Servir dure 5 min : « suivant » sur la dernière étape le dit, sans fermer la cuisson.
+    let positions = [(0, None, 27), (1, None, 15), (2, None, 5)];
+    cook(&mut alice, &db, home, "trois", &positions, End::Again).await;
+    let read = measured(&mut alice, home, "trois").await;
+    assert_eq!(
+        phase_seconds(&read["cookings"][0]),
+        vec![json!(720), json!(600), json!(300)],
+        "{read}"
+    );
+}
+
+#[sqlx::test]
+async fn pause_ignoree(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "trois", trois_temps()).await;
+    // Deux heures sur « Cuire » : une pause, qui compte pour ses 10 min ; servir sans fin dite compte pour 0.
+    cook(
+        &mut alice,
+        &db,
+        home,
+        "trois",
+        &[(0, None, 132), (1, None, 120), (2, None, 0)],
+        End::No,
+    )
+    .await;
+    let read = measured(&mut alice, home, "trois").await;
+    let cooking = &read["cookings"][0];
+    assert_eq!(
+        phase_seconds(cooking),
+        vec![json!(720), json!(600), json!(0)],
+        "{read}"
+    );
+    assert_eq!(cooking["measured_min"], 25);
+}
+
+#[sqlx::test]
+async fn cuisson_partielle_pas_mesuree(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "trois", trois_temps()).await;
+    cook(
+        &mut alice,
+        &db,
+        home,
+        "trois",
+        &[(0, None, 10), (1, None, 0)],
+        End::Delete,
+    )
+    .await;
+    let read = measured(&mut alice, home, "trois").await;
+    assert_eq!(read["cookings"], json!([]), "{read}");
+}
+
+#[sqlx::test]
+async fn ecart_affiche_au_dela_de_25(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "trois", trois_temps()).await;
+    // Pile le calcul : pas d'écart à dire.
+    cook(
+        &mut alice,
+        &db,
+        home,
+        "trois",
+        &[(0, None, 20), (1, None, 10), (2, None, 0)],
+        End::No,
+    )
+    .await;
+    let read = measured(&mut alice, home, "trois").await;
+    assert_eq!(read["summary"]["notable"], false, "{read}");
+    assert_eq!(read["summary"]["count"], 1);
+    // Deux cuissons de 20 min par phase : la médiane passe à 33 min pour 23.
+    for _ in 0..2 {
+        cook(
+            &mut alice,
+            &db,
+            home,
+            "trois",
+            &[(0, None, 40), (1, None, 20), (2, None, 0)],
+            End::No,
+        )
+        .await;
+    }
+    let read = measured(&mut alice, home, "trois").await;
+    let summary = &read["summary"];
+    assert_eq!(summary["notable"], true, "{read}");
+    assert_eq!(summary["measured_min"], 43);
+    assert_eq!(summary["computed_min"], 23);
+    assert_eq!(read["cookings"].as_array().unwrap().len(), 3);
+}
+
+async fn pace(db: &PgPool, home: Uuid) -> f32 {
+    sqlx::query_scalar("SELECT prep_pace FROM households WHERE id = $1")
+        .bind(home)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Une cuisson du wok au pas à pas : `cut` minutes sur chaque geste de découpe, 5 min au wok, puis le riz.
+async fn cook_wok(alice: &mut Browser, db: &PgPool, home: Uuid, cut: i64) {
+    let positions = [
+        (0, Some(0), 2 * cut + 5),
+        (0, Some(1), cut + 5),
+        (1, None, 5),
+        (2, None, 0),
+    ];
+    cook(alice, db, home, "wok", &positions, End::No).await;
+}
+
+#[sqlx::test]
+async fn rythme_apres_trois_cuissons(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "wok", wok()).await;
+    for cut in [2, 3] {
+        cook_wok(&mut alice, &db, home, cut).await;
+        assert_eq!(pace(&db, home).await, 1.0, "pas avant trois cuissons");
+    }
+    cook_wok(&mut alice, &db, home, 4).await;
+    let ratios: Vec<f64> = sqlx::query_scalar(
+        "SELECT prep_measured_s::float8 / prep_computed_s FROM cooking_measures ORDER BY prep_measured_s",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(ratios.len(), 3);
+    let expected = ratios[1].clamp(0.6, 1.8) as f32;
+    assert!(
+        (pace(&db, home).await - expected).abs() < 1e-3,
+        "{ratios:?}"
+    );
+    assert_ne!(pace(&db, home).await, 1.0, "{ratios:?}");
+    let household = alice.get(&format!("/api/v1/households/{home}")).await.json;
+    assert_eq!(household["measured_cookings"], 3, "{household}");
+}
+
+#[sqlx::test]
+async fn rythme_borne(db: PgPool) {
+    let app = app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "wok", wok()).await;
+    // Un quart d'heure par geste de découpe : bien plus lent que le barème, mais pas une pause.
+    for _ in 0..3 {
+        cook_wok(&mut alice, &db, home, 15).await;
+    }
+    assert_eq!(pace(&db, home).await, 1.8);
+}
+
+async fn admin(app: &TestApp) -> Browser {
+    let mut admin = app.browser();
+    admin.login(ADMIN).await;
+    admin
+}
+
+#[sqlx::test]
+async fn ecarts_par_coupe(db: PgPool) {
+    let app = admin_app(db.clone()).await;
+    let (mut alice, home) = family(&app, &db, 1).await;
+    put_recipe(&mut alice, home, "wok", wok()).await;
+    cook_wok(&mut alice, &db, home, 3).await;
+    sqlx::query("UPDATE ingredients SET trim_s_per_kg = NULL, prep_s_per_piece = NULL, hardness = NULL WHERE code = 'carrot'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut admin = admin(&app).await;
+    let response = admin.get("/api/v1/community/timing").await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    let review = response.json;
+    // Le porc seul en lamelles : une coupe, un ingrédient, 3 min mesurées.
+    let fine = review["cuts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["cut"] == "fine")
+        .unwrap_or_else(|| panic!("{review}"));
+    assert_eq!(fine["count"], 1);
+    assert_eq!(fine["measured_s"], 180);
+    let pork = review["ingredients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "pork")
+        .unwrap_or_else(|| panic!("{review}"));
+    assert_eq!(pork["measured_s"], 180);
+    assert!(pork["computed_s"].as_i64().unwrap() > 0);
+    // Carottes et oignon ensemble : ni une coupe ni un ingrédient seuls.
+    assert!(
+        review["cuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["cut"] != "grate"),
+        "{review}"
+    );
+    let missing: Vec<&Value> = review["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["code"])
+        .collect();
+    assert_eq!(missing, vec!["carrot"], "{review}");
+}
+
+#[sqlx::test]
+async fn correction_admin(db: PgPool) {
+    let app = admin_app(db.clone()).await;
+    timing::seed_prep(&db).await.unwrap();
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM ingredients WHERE code = 'pork'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let mut admin = admin(&app).await;
+    let url = format!("/api/v1/community/ingredients/{id}/prep");
+    let body =
+        json!({"trim_s_per_kg": 90, "prep_s_per_piece": null, "hardness": 1.4, "swells": false});
+    let response = admin.put(&url, body).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    let row: (Option<f32>, Option<f32>) =
+        sqlx::query_as("SELECT trim_s_per_kg, hardness FROM ingredients WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(row, (Some(90.0), Some(1.4)));
+    let bad = json!({"trim_s_per_kg": -1, "swells": false});
+    assert_eq!(
+        admin.put(&url, bad).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let unknown = format!("/api/v1/community/ingredients/{}/prep", Uuid::now_v7());
+    assert_eq!(
+        admin.put(&unknown, json!({"swells": false})).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn non_admin_refuse(db: PgPool) {
+    let app = admin_app(db.clone()).await;
+    let (mut alice, _) = family(&app, &db, 1).await;
+    assert_eq!(
+        alice.get("/api/v1/community/timing").await.status,
+        StatusCode::FORBIDDEN
+    );
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM ingredients WHERE code = 'pork'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let url = format!("/api/v1/community/ingredients/{id}/prep");
+    assert_eq!(
+        alice.put(&url, json!({"swells": false})).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
