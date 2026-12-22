@@ -23,7 +23,9 @@ use crate::{
     error::{ApiError, ApiResult, ErrorBody},
     feedback::{self, Feedback, FeedbackKind, FeedbackStatus, NewFeedback, Visibility},
     measures,
+    members::Portions,
     menus::{self, Day, MenuSlot},
+    portions::{self, view},
     recipes::{self, Recipe},
     types::{IngredientState, Meal, Scope, Unit, text_enum},
 };
@@ -223,7 +225,7 @@ async fn slot(
 
 /// Les remplacements choisis sur la liste de courses d'un menu, par clé d'article : (remplacement, code et nom du
 /// remplaçant, coefficient, note).
-async fn substituted(
+pub(crate) async fn substituted(
     db: &PgPool,
     household_id: Uuid,
     week_start: Day,
@@ -245,7 +247,7 @@ async fn substituted(
 }
 
 /// Le jour du foyer, dans son fuseau.
-async fn today(db: &PgPool, household_id: Uuid) -> ApiResult<Day> {
+pub(crate) async fn today(db: &PgPool, household_id: Uuid) -> ApiResult<Day> {
     let date: Date = sqlx::query_scalar(
         "SELECT (now() AT TIME ZONE timezone)::date FROM households WHERE id = $1",
     )
@@ -273,43 +275,91 @@ async fn view(db: &PgPool, household_id: Uuid, row: CookingRow) -> ApiResult<Coo
     let variant = variant_of(&recipe, Some(&row.variant_label), slot.as_ref());
     let (phase, step, phase_count, step_count) =
         clamp(&recipe, &variant, row.mode, row.phase, row.step);
+    let chosen = match &slot {
+        Some(slot) => substituted(db, household_id, slot.week_start).await?,
+        None => HashMap::new(),
+    };
+    let ingredients = served(&recipe, &scale, &chosen);
+    // Les textes de l'écran, rendus pour la tablée : sous le code de chaque ligne de la recette.
+    let codes: Vec<String> = recipe
+        .ingredients
+        .iter()
+        .map(|l| l.ingredient.clone())
+        .collect();
+    let ctx = view::ctx(&codes, &recipe, &ingredients);
     let current = recipe
         .variants
         .iter()
         .find(|v| v.label == variant)
         .and_then(|v| v.phases.get(phase as usize))
         .map(|p| match step.and_then(|s| p.steps.get(s as usize)) {
-            Some(s) => CookingStep {
-                title: p.title.clone(),
-                text: s.text.clone(),
-                spoken_text: s.spoken_text.clone(),
-                timer_s: s.timer_s,
-                video_url: s.video_url.clone(),
-            },
-            None => CookingStep {
-                title: p.title.clone(),
-                text: p.text.clone(),
-                spoken_text: p.spoken_text.clone(),
-                timer_s: p.timer_s,
-                video_url: None,
-            },
+            Some(s) => {
+                let r = view::rendered(&s.text, s.spoken_text.as_deref(), &ctx);
+                CookingStep {
+                    title: p.title.clone(),
+                    text: r.text,
+                    spoken_text: r.spoken_text,
+                    timer_s: s.timer_s,
+                    video_url: s.video_url.clone(),
+                }
+            }
+            None => {
+                let r = view::rendered(&p.text, p.spoken_text.as_deref(), &ctx);
+                CookingStep {
+                    title: p.title.clone(),
+                    text: r.text,
+                    spoken_text: r.spoken_text,
+                    timer_s: p.timer_s,
+                    video_url: None,
+                }
+            }
         })
         .ok_or_else(ApiError::not_found)?;
-    let chosen = match &slot {
-        Some(slot) => substituted(db, household_id, slot.week_start).await?,
-        None => HashMap::new(),
-    };
-    let ingredients = recipe
+    let (_, keys) = screen(&recipe, &variant, phase, step);
+    let step_notes = recipe
+        .notes
+        .iter()
+        .filter(|n| n.element_key.is_some_and(|k| keys.contains(&k)))
+        .cloned()
+        .collect();
+    let recipe_notes = recipe
+        .notes
+        .iter()
+        .filter(|n| n.element_key.is_none())
+        .cloned()
+        .collect();
+    Ok(Cooking {
+        variant,
+        step_notes,
+        recipe_notes,
+        date,
+        meal,
+        servings,
+        mode: row.mode,
+        phase,
+        step,
+        phase_count,
+        step_count,
+        current,
+        ingredients,
+        started_at: row.started_at,
+        updated_at: row.updated_at,
+        recipe,
+    })
+}
+
+/// Les lignes de la recette servies pour ce barème : quantité (arrondi compris) et remplacement choisi sur la liste
+/// de courses du menu, s'il y en a un et que la recette ne le refuse pas ; dans l'ordre des lignes.
+pub(crate) fn served(
+    recipe: &Recipe,
+    scale: &Portions,
+    chosen: &HashMap<String, (Uuid, String, String, f32, String)>,
+) -> Vec<CookingLine> {
+    recipe
         .ingredients
         .iter()
         .map(|l| {
-            let qty = l.qty.map(|q| {
-                if l.per_batch {
-                    q
-                } else {
-                    q * scale.for_role(l.role)
-                }
-            });
+            let qty = portions::qty(l.qty, l.per_batch, l.round, scale.for_role(l.role));
             let key = format!(
                 "{}:{}:{}",
                 l.ingredient_id,
@@ -353,38 +403,7 @@ async fn view(db: &PgPool, household_id: Uuid, row: CookingRow) -> ApiResult<Coo
                 },
             }
         })
-        .collect();
-    let (_, keys) = screen(&recipe, &variant, phase, step);
-    let step_notes = recipe
-        .notes
-        .iter()
-        .filter(|n| n.element_key.is_some_and(|k| keys.contains(&k)))
-        .cloned()
-        .collect();
-    let recipe_notes = recipe
-        .notes
-        .iter()
-        .filter(|n| n.element_key.is_none())
-        .cloned()
-        .collect();
-    Ok(Cooking {
-        variant,
-        step_notes,
-        recipe_notes,
-        date,
-        meal,
-        servings,
-        mode: row.mode,
-        phase,
-        step,
-        phase_count,
-        step_count,
-        current,
-        ingredients,
-        started_at: row.started_at,
-        updated_at: row.updated_at,
-        recipe,
-    })
+        .collect()
 }
 
 async fn active(db: &PgPool, household_id: Uuid) -> ApiResult<Option<CookingRow>> {

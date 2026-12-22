@@ -35,6 +35,9 @@ test('quantités d’un créneau, d’après son multiplicateur par rôle', () =
   // Une ligne par plat ne suit pas les portions ; « au goût » reste sans quantité.
   assert.equal(scaleWith({ qty: 1, unit: 'piece', role: 'other', per_batch: true }, scale).total, 1);
   assert.equal(scaleWith({ qty: null, unit: 'g', role: 'other', per_batch: false }, scale).total, null);
+  // L'arrondi de cuisine, comme le serveur : 0,4 × 6 = 2,4 gousses, trois ; 0,25 × 6 = 1,5 poivron.
+  assert.equal(scaleWith({ qty: 0.4, unit: 'piece', role: 'other', per_batch: false, round: 'piece' }, scale).total, 3);
+  assert.equal(scaleWith({ qty: 0.3, unit: 'piece', role: 'veg', per_batch: false, round: 'half' }, scale).total, 2);
 });
 
 test('mangeurs d’un créneau : au repas et en boîte ; aucun si un nombre est fixé', () => {

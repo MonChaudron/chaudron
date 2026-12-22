@@ -209,12 +209,7 @@ mod tests {
     }
 
     fn fixed() -> StepTime {
-        StepTime::Fixed {
-            active_s: 0,
-            wait_s: 0,
-            background: false,
-            join: false,
-        }
+        StepTime::fixed(0, 0, false, false)
     }
 
     fn screen(minutes: f64, prep: bool) -> Screen {

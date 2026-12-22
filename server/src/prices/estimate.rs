@@ -277,11 +277,8 @@ pub(crate) fn meal_price(slot: &SlotLines, book: &PriceBook) -> MealPrice {
     let mut total = 0.0;
     let mut complete = true;
     for line in slot.lines.iter().filter(|l| !l.optional) {
-        let Some(qty) = line.qty else { continue };
-        let qty = if line.per_batch {
-            qty
-        } else {
-            qty * slot.scale.for_role(line.role)
+        let Some(qty) = line.scaled(&slot.scale) else {
+            continue;
         };
         match cents(book, line.ingredient_id, line.state, Some(qty), line.unit) {
             Some(c) => total += c,
@@ -502,6 +499,7 @@ pub(crate) async fn estimate_lot(
                 role: line.role,
                 optional: line.optional,
                 per_batch: line.per_batch,
+                round: line.round.map(|r| r.as_str().to_owned()),
             });
         }
         titles.insert(slug.clone(), recipe.title.clone());
@@ -515,7 +513,7 @@ pub(crate) async fn estimate_lot(
         .collect();
     let stored: Vec<LineRow> = sqlx::query_as(
         "SELECT r.id AS recipe_id, r.slug, r.title, l.ingredient_id, i.code, i.name, i.aisle, l.state, l.qty, l.unit, l.role,
-                l.optional, l.per_batch
+                l.optional, l.per_batch, l.round
          FROM recipe_ingredients l JOIN recipes r ON r.id = l.recipe_id JOIN ingredients i ON i.id = l.ingredient_id
          WHERE (r.household_id = $1 OR r.household_id IS NULL) AND r.slug = ANY($2) ORDER BY l.position",
     )

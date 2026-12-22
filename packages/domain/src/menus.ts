@@ -1,5 +1,5 @@
 // Menus : dates, portions d'un créneau, copie d'une semaine. Les dates sont des jours ISO (`2026-10-18`).
-import type { Eater, PortionLine, Scaled } from './recipes.ts';
+import { roundQty, type Eater, type PortionLine, type Scaled } from './recipes.ts';
 import type { Portions } from './summary.ts';
 
 /** Jour ISO décalé de `n` jours (calcul en UTC : pas d'effet des changements d'heure). */
@@ -56,7 +56,7 @@ export function servingsText(slot: { diners: number; next_lunch_covers: number; 
 export function scaleWith(line: PortionLine, scale: Portions): Scaled {
   if (line.qty == null) return { total: null, perEater: [] };
   if (line.per_batch) return { total: line.qty, perEater: [] };
-  return { total: line.qty * scale[line.role], perEater: [] };
+  return { total: roundQty(line.qty * scale[line.role], line.round), perEater: [] };
 }
 
 interface SlotEaters {

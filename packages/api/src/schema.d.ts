@@ -964,7 +964,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Recette complète, avec les équipements qui manquent au foyer pour chaque variante. */
+        /**
+         * Recette complète, avec les équipements qui manquent au foyer pour chaque variante, et ses textes rendus pour
+         *     une tablée (`rendered`) : le créneau demandé, sinon les portions demandées, sinon les présents au dîner du jour.
+         */
         get: operations["read_recipe"];
         /**
          * Publie une recette du foyer : la crée (201) ou la remplace entièrement (200). Idempotent ; une version s'écrit
@@ -2381,7 +2384,7 @@ export interface components {
             key?: string | null;
             note?: string | null;
             optional?: boolean;
-            /** @description Ne suit pas le nombre de portions (un citron, un cube de bouillon). */
+            /** @description Ne suit pas le nombre de portions (une feuille de laurier, une pincée). */
             per_batch?: boolean;
             /**
              * Format: float
@@ -2389,6 +2392,7 @@ export interface components {
              */
             qty?: number | null;
             role: components["schemas"]["PortionRole"];
+            round?: components["schemas"]["Round"] | null;
             state?: components["schemas"]["IngredientState"] | null;
             unit: components["schemas"]["InputUnit"];
         };
@@ -2805,6 +2809,7 @@ export interface components {
             day_offset: number;
             /** Format: uuid */
             key: string;
+            rendered?: components["schemas"]["Rendered"] | null;
             spoken_text?: string | null;
             /** @description Gestes du pas à pas ; vide : le pas à pas montre la phase. */
             steps: components["schemas"]["Step"][];
@@ -2985,6 +2990,11 @@ export interface components {
             notes: components["schemas"]["Feedback"][];
             /** @description « Comment c'était ? », compté. */
             ratings: components["schemas"]["RatingCounts"];
+            /**
+             * Format: int32
+             * @description Portions pour lesquelles les textes sont rendus (`rendered`) ; nul quand ils ne le sont pas.
+             */
+            rendered_servings?: number | null;
             /** @description Retirée du catalogue de la communauté : gardée par les menus qui l'utilisent. */
             retired: boolean;
             season_months: number[];
@@ -2995,6 +3005,11 @@ export interface components {
             substitutions: components["schemas"]["RecipeSubstitution"][];
             tags: string[];
             title: string;
+            /**
+             * Format: int32
+             * @description Écrans qui écrivent une quantité en dur (« 300 g ») au lieu d'un gabarit : à reprendre.
+             */
+            unrendered: number;
             /** Format: date-time */
             updated_at: string;
             /** @description La variante par défaut d'abord, puis dans l'ordre de publication. */
@@ -3038,6 +3053,7 @@ export interface components {
              */
             qty?: number | null;
             role: components["schemas"]["PortionRole"];
+            round?: components["schemas"]["Round"] | null;
             state: components["schemas"]["IngredientState"];
             unit: components["schemas"]["Unit"];
         };
@@ -3117,6 +3133,15 @@ export interface components {
         RemarkInput: {
             text: string;
         };
+        /** @description Un écran rendu pour une tablée : les quantités à la place des gabarits. */
+        Rendered: {
+            /**
+             * @description Ce qu'Alexa lit, nombres en mots : le texte lu rendu, ou le texte rendu pour la voix quand il a des gabarits ;
+             *     nul sinon (Alexa lit `text`).
+             */
+            spoken_text?: string | null;
+            text: string;
+        };
         /** @description L'ingrédient d'une ligne remplacée. */
         Replaced: {
             ingredient: string;
@@ -3161,6 +3186,12 @@ export interface components {
         RoleUpdate: {
             role: components["schemas"]["Role"];
         };
+        /**
+         * @description Arrondi de cuisine d'une ligne comptée en pièces : l'ail, l'oignon, l'œuf, le citron suivent les portions
+         *     sans tomber sur 0,4 gousse.
+         * @enum {string}
+         */
+        Round: "piece" | "half";
         /** @description Ce que la recette dit d'un remplacement. */
         RuleInput: {
             allowed: boolean;
@@ -3363,6 +3394,7 @@ export interface components {
             /** Format: uuid */
             key: string;
             params: Record<string, never>;
+            rendered?: components["schemas"]["Rendered"] | null;
             spoken_text?: string | null;
             text: string;
             time?: components["schemas"]["StepTime"] | null;
@@ -3400,6 +3432,20 @@ export interface components {
             join?: boolean;
             /** @enum {string} */
             kind: "fixed";
+            /** @description Lignes de la recette comptées par `per_piece_s` ou `per_kg_s` (leurs codes). */
+            lines?: string[];
+            /** @description Ne se répète pas d'un tour à l'autre quand on fait la recette deux fois (préchauffer le four). */
+            once?: boolean;
+            /**
+             * Format: int32
+             * @description Secondes actives en plus par kilo des `lines` (égoutter, mélanger), de 0 à 3 600.
+             */
+            per_kg_s?: number | null;
+            /**
+             * Format: int32
+             * @description Secondes actives en plus par pièce des `lines` (casser les œufs), de 0 à 600.
+             */
+            per_piece_s?: number | null;
             /**
              * Format: int32
              * @description Secondes d'attente (le minuteur).
@@ -6405,7 +6451,13 @@ export interface operations {
     };
     read_recipe: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Portions standard (1 à 99). */
+                servings?: number;
+                /** @description Le jour du créneau (avec `meal`) : ses portions et les remplacements choisis sur sa liste de courses. */
+                date?: string;
+                meal?: "lunch" | "dinner";
+            };
             header?: never;
             path: {
                 id: string;

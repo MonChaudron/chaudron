@@ -11,6 +11,20 @@ export interface PortionLine {
   role: keyof Portions;
   /** Ne suit pas le nombre de portions. */
   per_batch: boolean;
+  /** Arrondi de cuisine d'une ligne en pièces : à la pièce ou au demi, au-dessus. */
+  round?: Round | null;
+}
+
+export type Round = 'piece' | 'half';
+
+/**
+ * Arrondi de cuisine, comme le serveur (`portions::qty`) : une gousse entière, un demi-poivron. Le calcul en flottant
+ * dépasse parfois l'entier d'un rien : on le retire avant d'arrondir au-dessus.
+ */
+export function roundQty(q: number, round: Round | null | undefined): number {
+  if (round === 'piece') return Math.max(1, Math.ceil(q - 1e-4));
+  if (round === 'half') return Math.max(0.5, Math.ceil(q * 2 - 1e-4) / 2);
+  return q;
 }
 
 export interface Eater {
@@ -31,10 +45,11 @@ export interface Scaled {
 export function scaleLine(line: PortionLine, eaters: Eater[]): Scaled {
   if (line.qty == null) return { total: null, perEater: [] };
   if (line.per_batch) return { total: line.qty, perEater: [] };
-  if (eaters.length === 0) return { total: line.qty, perEater: [] };
+  if (eaters.length === 0) return { total: roundQty(line.qty, line.round), perEater: [] };
   const qty = line.qty;
   const perEater = eaters.map((e) => ({ name: e.name, qty: qty * e.portions[line.role] }));
-  return { total: perEater.reduce((sum, e) => sum + e.qty, 0), perEater };
+  // L'arrondi porte sur le total : chacun garde sa part exacte.
+  return { total: roundQty(perEater.reduce((sum, e) => sum + e.qty, 0), line.round), perEater };
 }
 
 const decimal = (n: number) => String(Math.round(n * 100) / 100).replace('.', ',');
@@ -124,4 +139,16 @@ export function seasonText(season: number[]): string {
     return `${from} à ${name(end)}`;
   }
   return `en ${[...set].sort((a, b) => a - b).map(name).join(', ')}`;
+}
+
+/** Badge d'une recette dont des écrans écrivent une quantité en dur (« 300 g ») ; rien quand tout suit les portions. */
+export function unrenderedText(count: number): string | null {
+  if (count <= 0) return null;
+  const texts = count > 1 ? `${count} textes écrits` : '1 texte écrit';
+  return `${texts} pour un nombre fixe de portions : à reprendre avec des quantités qui suivent.`;
+}
+
+/** « Pour 6 portions » : pour combien les textes de la recette sont rendus. */
+export function portionsText(servings: number): string {
+  return `Pour ${servings} portion${servings > 1 ? 's' : ''}`;
 }

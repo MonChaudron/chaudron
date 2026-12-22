@@ -3627,7 +3627,7 @@
         "tags": [
           "recettes"
         ],
-        "summary": "Recette complète, avec les équipements qui manquent au foyer pour chaque variante.",
+        "summary": "Recette complète, avec les équipements qui manquent au foyer pour chaque variante, et ses textes rendus pour\nune tablée (`rendered`) : le créneau demandé, sinon les portions demandées, sinon les présents au dîner du jour.",
         "operationId": "read_recipe",
         "parameters": [
           {
@@ -3645,6 +3645,39 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "servings",
+            "in": "query",
+            "description": "Portions standard (1 à 99).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Le jour du créneau (avec `meal`) : ses portions et les remplacements choisis sur sa liste de courses.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "meal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Repas de la journée.",
+              "enum": [
+                "lunch",
+                "dinner"
+              ]
             }
           }
         ],
@@ -8091,7 +8124,7 @@
           },
           "per_batch": {
             "type": "boolean",
-            "description": "Ne suit pas le nombre de portions (un citron, un cube de bouillon)."
+            "description": "Ne suit pas le nombre de portions (une feuille de laurier, une pincée)."
           },
           "qty": {
             "type": [
@@ -8103,6 +8136,17 @@
           },
           "role": {
             "$ref": "#/components/schemas/PortionRole"
+          },
+          "round": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Round",
+                "description": "Arrondi de cuisine d'une ligne en pièces (l'ail, l'oignon, le citron) : `piece` ou `half`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "oneOf": [
@@ -9290,6 +9334,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "rendered": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Rendered",
+                "description": "Texte rendu pour la tablée demandée (lecture d'une recette) ; nul ailleurs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "spoken_text": {
             "type": [
               "string",
@@ -9811,6 +9866,7 @@
           "notes",
           "ratings",
           "substitutions",
+          "unrendered",
           "updated_at"
         ],
         "properties": {
@@ -9860,6 +9916,14 @@
             "$ref": "#/components/schemas/RatingCounts",
             "description": "« Comment c'était ? », compté."
           },
+          "rendered_servings": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Portions pour lesquelles les textes sont rendus (`rendered`) ; nul quand ils ne le sont pas."
+          },
           "retired": {
             "type": "boolean",
             "description": "Retirée du catalogue de la communauté : gardée par les menus qui l'utilisent."
@@ -9906,6 +9970,11 @@
           },
           "title": {
             "type": "string"
+          },
+          "unrendered": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Écrans qui écrivent une quantité en dur (« 300 g ») au lieu d'un gabarit : à reprendre."
           },
           "updated_at": {
             "type": "string",
@@ -10040,6 +10109,17 @@
           },
           "role": {
             "$ref": "#/components/schemas/PortionRole"
+          },
+          "round": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Round",
+                "description": "Arrondi de cuisine : `piece` ou `half` ; nul : quantité exacte."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/IngredientState"
@@ -10316,6 +10396,25 @@
           }
         }
       },
+      "Rendered": {
+        "type": "object",
+        "description": "Un écran rendu pour une tablée : les quantités à la place des gabarits.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "spoken_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ce qu'Alexa lit, nombres en mots : le texte lu rendu, ou le texte rendu pour la voix quand il a des gabarits ;\nnul sinon (Alexa lit `text`)."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "Replaced": {
         "type": "object",
         "description": "L'ingrédient d'une ligne remplacée.",
@@ -10449,6 +10548,14 @@
             "$ref": "#/components/schemas/Role"
           }
         }
+      },
+      "Round": {
+        "type": "string",
+        "description": "Arrondi de cuisine d'une ligne comptée en pièces : l'ail, l'oignon, l'œuf, le citron suivent les portions\nsans tomber sur 0,4 gousse.",
+        "enum": [
+          "piece",
+          "half"
+        ]
       },
       "RuleInput": {
         "type": "object",
@@ -11022,6 +11129,17 @@
           "params": {
             "type": "object"
           },
+          "rendered": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Rendered",
+                "description": "Texte rendu pour la tablée demandée (lecture d'une recette) ; nul ailleurs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "spoken_text": {
             "type": [
               "string",
@@ -11145,6 +11263,33 @@
                 "enum": [
                   "fixed"
                 ]
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Lignes de la recette comptées par `per_piece_s` ou `per_kg_s` (leurs codes)."
+              },
+              "once": {
+                "type": "boolean",
+                "description": "Ne se répète pas d'un tour à l'autre quand on fait la recette deux fois (préchauffer le four)."
+              },
+              "per_kg_s": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Secondes actives en plus par kilo des `lines` (égoutter, mélanger), de 0 à 3 600."
+              },
+              "per_piece_s": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Secondes actives en plus par pièce des `lines` (casser les œufs), de 0 à 600."
               },
               "wait_s": {
                 "type": "integer",

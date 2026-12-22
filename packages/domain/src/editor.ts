@@ -1,5 +1,5 @@
 // Éditeur de recettes : slug tiré du titre, recette lue → corps du PUT.
-import type { Unit } from './recipes.ts';
+import type { Round, Unit } from './recipes.ts';
 import type { Portions } from './summary.ts';
 import { searchKey } from './summary.ts';
 
@@ -58,6 +58,8 @@ export interface LineData {
   role: keyof Portions;
   optional: boolean;
   per_batch: boolean;
+  /** Arrondi de cuisine (lignes en pièces) : à la pièce ou au demi. */
+  round?: Round | null;
   note?: string | null;
 }
 
@@ -115,6 +117,7 @@ export function recipeToInput(recipe: RecipeData) {
       role: l.role,
       optional: l.optional,
       per_batch: l.per_batch,
+      ...(l.round ? { round: l.round } : {}),
       note: l.note ?? null,
     })),
     variants: recipe.variants.map((v) => {

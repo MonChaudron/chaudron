@@ -22,6 +22,7 @@ use crate::{
     households,
     members::Portions,
     menus::{self, Day},
+    portions::{self, Round},
     prices::{
         PriceBook,
         estimate::{self, WeekPrice},
@@ -261,6 +262,20 @@ pub(crate) struct LineRow {
     pub role: PortionRole,
     pub optional: bool,
     pub per_batch: bool,
+    /// Arrondi de cuisine (`portions::Round`).
+    pub round: Option<String>,
+}
+
+impl LineRow {
+    /// Quantité pour un barème de portions : la règle commune (`portions::qty`).
+    pub(crate) fn scaled(&self, scale: &Portions) -> Option<f32> {
+        portions::qty(
+            self.qty,
+            self.per_batch,
+            Round::of(self.round.as_deref()),
+            scale.for_role(self.role),
+        )
+    }
 }
 
 fn aisle_order(aisle: Aisle) -> u8 {
@@ -319,7 +334,7 @@ async fn compute(
     slugs.dedup();
     let lines: Vec<LineRow> = sqlx::query_as(
         "SELECT r.id AS recipe_id, r.slug, r.title, l.ingredient_id, i.code, i.name, i.aisle, l.state, l.qty, l.unit, l.role,
-                l.optional, l.per_batch
+                l.optional, l.per_batch, l.round
          FROM recipe_ingredients l JOIN recipes r ON r.id = l.recipe_id JOIN ingredients i ON i.id = l.ingredient_id
          WHERE (r.household_id = $1 OR r.household_id IS NULL) AND r.slug = ANY($2) ORDER BY l.position",
     )
@@ -369,13 +384,7 @@ pub(crate) fn aggregate(slots: &[SlotLines]) -> Vec<Computed> {
                 line.state.as_str(),
                 line.unit.as_str()
             );
-            let qty = line.qty.map(|q| {
-                if line.per_batch {
-                    q
-                } else {
-                    q * slot.scale.for_role(line.role)
-                }
-            });
+            let qty = line.scaled(&slot.scale);
             let i = *index.entry(key.clone()).or_insert_with(|| {
                 items.push(Computed {
                     key,
