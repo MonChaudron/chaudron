@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::{
     AppState,
     auth::{Author, Caller},
+    cooking,
     error::{ApiError, ApiResult, ErrorBody},
     families::{self, Family},
     feedback::{self, Feedback, RatingCounts},
@@ -34,6 +35,11 @@ use crate::{
     members::{self, Portions},
     menus::{self, Day, MenuInput, Warning},
     nutrition::{self, Nutrition},
+    portions::{
+        Round,
+        render::{self as template, Citable},
+        view::{self, Rendered},
+    },
     prices::{
         self,
         estimate::{self, Estimate, RecipePrice},
@@ -138,9 +144,12 @@ pub struct LineInput {
     pub role: PortionRole,
     #[serde(default)]
     pub optional: bool,
-    /// Ne suit pas le nombre de portions (un citron, un cube de bouillon).
+    /// Ne suit pas le nombre de portions (une feuille de laurier, une pincée).
     #[serde(default)]
     pub per_batch: bool,
+    /// Arrondi de cuisine d'une ligne en pièces (l'ail, l'oignon, le citron) : `piece` ou `half`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<Round>,
     pub note: Option<String>,
 }
 
@@ -242,7 +251,12 @@ pub struct RecipeLine {
     pub role: PortionRole,
     pub optional: bool,
     pub per_batch: bool,
+    /// Arrondi de cuisine : `piece` ou `half` ; nul : quantité exacte.
+    pub round: Option<Round>,
     pub note: Option<String>,
+    /// Poids d'une pièce de l'ingrédient (référentiel) : compter les pièces d'une ligne en grammes.
+    #[serde(skip)]
+    pub piece_g: Option<f32>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -256,6 +270,8 @@ pub struct Step {
     #[schema(value_type = Object)]
     pub params: Value,
     pub time: Option<StepTime>,
+    /// Texte rendu pour la tablée demandée (lecture d'une recette) ; nul ailleurs.
+    pub rendered: Option<Rendered>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -267,6 +283,8 @@ pub struct Phase {
     pub timer_s: Option<i32>,
     pub day_offset: i16,
     pub time: Option<StepTime>,
+    /// Texte rendu pour la tablée demandée (lecture d'une recette) ; nul ailleurs.
+    pub rendered: Option<Rendered>,
     /// Gestes du pas à pas ; vide : le pas à pas montre la phase.
     pub steps: Vec<Step>,
 }
@@ -319,6 +337,10 @@ pub struct Recipe {
     pub family: Option<Family>,
     /// Les remplacements que la recette précise ou refuse.
     pub substitutions: Vec<RecipeSubstitution>,
+    /// Écrans qui écrivent une quantité en dur (« 300 g ») au lieu d'un gabarit : à reprendre.
+    pub unrendered: i32,
+    /// Portions pour lesquelles les textes sont rendus (`rendered`) ; nul quand ils ne le sont pas.
+    pub rendered_servings: Option<i32>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
@@ -397,6 +419,7 @@ impl Recipe {
                     role: l.role,
                     optional: l.optional,
                     per_batch: l.per_batch,
+                    round: l.round,
                     note: l.note.clone(),
                 })
                 .collect(),
@@ -476,7 +499,9 @@ struct LineRow {
     role: PortionRole,
     optional: bool,
     per_batch: bool,
+    round: Option<String>,
     note: Option<String>,
+    piece_g: Option<f32>,
 }
 
 #[derive(FromRow)]
@@ -567,7 +592,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
     .ok_or_else(ApiError::not_found)?;
     let lines: Vec<LineRow> = sqlx::query_as(
         "SELECT l.key, i.code, l.ingredient_id, i.name, l.state, l.qty, l.unit, l.role, l.optional, l.per_batch,
-                l.note
+                l.round, l.note, i.piece_g
          FROM recipe_ingredients l JOIN ingredients i ON i.id = l.ingredient_id
          WHERE l.recipe_id = $1 ORDER BY l.position",
     )
@@ -618,6 +643,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
             equipment: s.equipment_code,
             params: s.params,
             time: s.time.map(|t| t.0),
+            rendered: None,
         });
     }
     let mut phases_by_variant: HashMap<Uuid, Vec<Phase>> = HashMap::new();
@@ -634,6 +660,7 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
                 timer_s: p.timer_s,
                 day_offset: p.day_offset,
                 time: p.time.map(|t| t.0),
+                rendered: None,
             });
     }
     let mut loaded = Recipe {
@@ -659,7 +686,9 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
                 role: l.role,
                 optional: l.optional,
                 per_batch: l.per_batch,
+                round: l.round.and_then(|r| Round::try_from(r).ok()),
                 note: l.note,
+                piece_g: l.piece_g,
             })
             .collect(),
         variants: variants
@@ -699,8 +728,11 @@ async fn load_id(conn: &mut PgConnection, viewer: Option<Uuid>, id: Uuid) -> Api
             None => None,
         },
         substitutions: substitutions::rules(conn, id).await?,
+        unrendered: 0,
+        rendered_servings: None,
         updated_at: recipe.updated_at,
     };
+    loaded.unrendered = view::unrendered(&loaded);
     if let Some(household_id) = viewer {
         loaded.notes = feedback::open_notes(conn, household_id, id, &loaded).await?;
         loaded.ratings = feedback::counts(conn, id).await?;
@@ -778,6 +810,14 @@ fn check(input: &RecipeInput) -> ApiResult<()> {
             "La quantité doit être positive (sans quantité : au goût).",
         ));
     }
+    for l in &input.ingredients {
+        if l.round.is_some() && (l.per_batch || l.unit.normalize().0 != Unit::Piece) {
+            return Err(ApiError::invalid(format!(
+                "{} : l'arrondi va sur une ligne en pièces qui suit les portions (pas « pour le plat »).",
+                l.ingredient
+            )));
+        }
+    }
     if input.variants.is_empty() {
         return Err(ApiError::invalid("Au moins une variante."));
     }
@@ -839,6 +879,44 @@ fn check(input: &RecipeInput) -> ApiResult<()> {
             })
             .collect();
         timing::check_variant(v.label.trim(), &times, &codes)?;
+    }
+    Ok(())
+}
+
+/// Les gabarits des textes (phases, gestes, textes lus) : formes connues, codes des lignes de la recette, pièces
+/// comptables (ligne en pièces, ou poids d'une pièce connu). Le message dit l'écran fautif.
+fn check_templates(input: &RecipeInput, piece_g: &HashMap<&str, Option<f32>>) -> ApiResult<()> {
+    let lines: HashMap<&str, Citable> = input
+        .ingredients
+        .iter()
+        .map(|l| {
+            let countable = l.unit.normalize().0 == Unit::Piece
+                || piece_g
+                    .get(l.ingredient.as_str())
+                    .copied()
+                    .flatten()
+                    .is_some();
+            (l.ingredient.as_str(), Citable { countable })
+        })
+        .collect();
+    let check = |screen: String, text: &str| {
+        template::check(text, &lines).map_err(|e| ApiError::invalid(format!("{screen} : {}.", e.0)))
+    };
+    for v in &input.variants {
+        for (i, p) in v.phases.iter().enumerate() {
+            let screen = format!("{} › {}. {}", v.label.trim(), i + 1, p.title.trim());
+            check(screen.clone(), &p.text)?;
+            if let Some(spoken) = &p.spoken_text {
+                check(format!("{screen} (texte lu)"), spoken)?;
+            }
+            for (j, s) in p.steps.iter().enumerate() {
+                let screen = format!("{screen} › geste {}", j + 1);
+                check(screen.clone(), &s.text)?;
+                if let Some(spoken) = &s.spoken_text {
+                    check(format!("{screen} (texte lu)"), spoken)?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -989,20 +1067,26 @@ pub(crate) async fn save(
         .iter()
         .map(|l| l.ingredient.as_str())
         .collect();
-    let known: HashMap<String, (Uuid, String)> = sqlx::query_as::<_, (String, Uuid, String)>(
-        "SELECT code, id, default_state FROM ingredients WHERE code = ANY($1)",
+    let rows: Vec<(String, Uuid, String, Option<f32>)> = sqlx::query_as(
+        "SELECT code, id, default_state, piece_g FROM ingredients WHERE code = ANY($1)",
     )
     .bind(&codes)
     .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|(code, id, state)| (code, (id, state)))
-    .collect();
-    if let Some(unknown) = codes.iter().find(|c| !known.contains_key(**c)) {
+    .await?;
+    let piece_g: HashMap<&str, Option<f32>> = rows
+        .iter()
+        .map(|(code, _, _, g)| (code.as_str(), *g))
+        .collect();
+    if let Some(unknown) = codes.iter().find(|c| !piece_g.contains_key(**c)) {
         return Err(ApiError::invalid(format!(
             "Ingrédient inconnu : {unknown}."
         )));
     }
+    check_templates(input, &piece_g)?;
+    let known: HashMap<String, (Uuid, String)> = rows
+        .into_iter()
+        .map(|(code, id, state, _)| (code, (id, state)))
+        .collect();
     // Équipements du catalogue.
     let mut equipment: Vec<&str> = input
         .variants
@@ -1121,8 +1205,8 @@ pub(crate) async fn save(
             .unwrap_or_else(|| default_state.clone());
         sqlx::query(
             "INSERT INTO recipe_ingredients
-                (recipe_id, position, ingredient_id, state, qty, unit, role, optional, per_batch, note, key)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                (recipe_id, position, ingredient_id, state, qty, unit, role, optional, per_batch, note, key, round)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(recipe_id)
         .bind(position as i16)
@@ -1135,6 +1219,7 @@ pub(crate) async fn save(
         .bind(line.per_batch)
         .bind(optional_text(line.note.as_ref()))
         .bind(key)
+        .bind(line.round.map(Round::as_str))
         .execute(&mut *conn)
         .await?;
     }
@@ -1447,12 +1532,13 @@ pub async fn list_recipes(
     ))
 }
 
-/// Recette complète, avec les équipements qui manquent au foyer pour chaque variante.
+/// Recette complète, avec les équipements qui manquent au foyer pour chaque variante, et ses textes rendus pour
+/// une tablée (`rendered`) : le créneau demandé, sinon les portions demandées, sinon les présents au dîner du jour.
 #[utoipa::path(
     get,
     path = "/api/v1/households/{id}/recipes/{slug}",
     tag = "recettes",
-    params(("id" = Uuid, Path), ("slug" = String, Path)),
+    params(("id" = Uuid, Path), ("slug" = String, Path), ReadQuery),
     responses(
         (status = 200, body = Recipe),
         (status = 404, body = ErrorBody),
@@ -1462,10 +1548,84 @@ pub async fn read_recipe(
     State(state): State<AppState>,
     caller: Caller,
     Path((id, slug)): Path<(Uuid, String)>,
+    Query(query): Query<ReadQuery>,
 ) -> ApiResult<Json<Recipe>> {
     caller.require(&state.db, id, Scope::Read).await?;
-    let recipe = load(&state.db, id, &slug).await?;
+    if query
+        .servings
+        .is_some_and(|n| !(1..=MAX_SERVINGS).contains(&n))
+    {
+        return Err(ApiError::invalid(format!(
+            "De 1 à {MAX_SERVINGS} portions."
+        )));
+    }
+    let recipe_id = {
+        let mut conn = state.db.acquire().await?;
+        find(&mut conn, id, &slug)
+            .await?
+            .ok_or_else(ApiError::not_found)?
+            .0
+    };
+    let recipe = load_by_id(&state.db, id, recipe_id).await?;
+    let recipe = render_for(&state.db, id, recipe_id, &query, recipe).await?;
     with_timings(&state.db, id, recipe).await.map(Json)
+}
+
+/// La recette avec ses textes rendus pour la tablée demandée (voir [`ReadQuery`]).
+async fn render_for(
+    db: &PgPool,
+    id: Uuid,
+    recipe_id: Uuid,
+    query: &ReadQuery,
+    mut recipe: Recipe,
+) -> ApiResult<Recipe> {
+    let slot = match (query.date, query.meal) {
+        (Some(date), Some(meal)) => menus::slot_for(db, id, date, meal, recipe_id).await?,
+        _ => None,
+    };
+    let (servings, scale, chosen) = match (slot, query.servings) {
+        (Some(slot), _) => (
+            slot.servings,
+            slot.scale,
+            cooking::substituted(db, id, slot.week_start).await?,
+        ),
+        (None, Some(n)) => (n, Portions::uniform(n as f32), HashMap::new()),
+        (None, None) => {
+            let day = match query.date {
+                Some(day) => day,
+                None => cooking::today(db, id).await?,
+            };
+            let meal = query.meal.unwrap_or(Meal::Dinner);
+            match menus::presence_scale(db, id, day, meal).await? {
+                (0, _) => {
+                    let n = STANDARD_PORTIONS as i32;
+                    (n, Portions::uniform(STANDARD_PORTIONS), HashMap::new())
+                }
+                (n, scale) => (n, scale, HashMap::new()),
+            }
+        }
+    };
+    let served = cooking::served(&recipe, &scale, &chosen);
+    view::render_recipe(&mut recipe, &served);
+    recipe.rendered_servings = Some(servings);
+    Ok(recipe)
+}
+
+/// Au plus, pour rendre les textes d'une recette.
+const MAX_SERVINGS: i32 = 99;
+
+/// Pour qui rendre les textes d'une recette : le créneau d'un menu, sinon un nombre de portions, sinon les présents
+/// au repas (au dîner du jour par défaut).
+#[derive(Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ReadQuery {
+    /// Portions standard (1 à 99).
+    pub servings: Option<i32>,
+    /// Le jour du créneau (avec `meal`) : ses portions et les remplacements choisis sur sa liste de courses.
+    #[param(value_type = Option<String>, format = Date)]
+    pub date: Option<Day>,
+    #[param(inline)]
+    pub meal: Option<Meal>,
 }
 
 /// La recette avec les temps de ses variantes pour quatre portions standard, telle que l'API la rend.
@@ -1546,7 +1706,10 @@ pub async fn put_recipe(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(load_timed(&state.db, id, saved.id).await?)))
+    // Comme la lecture sans paramètre : les textes rendus pour les présents au dîner.
+    let recipe = load_timed(&state.db, id, saved.id).await?;
+    let recipe = render_for(&state.db, id, saved.id, &ReadQuery::default(), recipe).await?;
+    Ok((status, Json(recipe)))
 }
 
 #[utoipa::path(

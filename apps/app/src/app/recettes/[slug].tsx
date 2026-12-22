@@ -16,8 +16,10 @@ import {
   splitTitle,
   timingMinutes,
   measuredText,
+  portionsText,
   timingText,
   todayIso,
+  unrenderedText,
   variantDelta,
   vignetteOf,
 } from '@chaudron/domain';
@@ -58,26 +60,32 @@ export default function RecipeScreen() {
 function RecipeView({ householdId, slug, slotId, weekStart }: { householdId: string; slug: string; slotId?: string; weekStart?: string }) {
   const wide = useWide();
   const { me } = useSession();
-  const recipe = useCached(`recipe:${householdId}:${slug}`, () =>
-    api.GET('/api/v1/households/{id}/recipes/{slug}', { params: { path: { id: householdId, slug } } }),
-  );
-  // Les apports de ta portion : rien à montrer si la requête échoue.
-  const nutrition = useLoad(() => api.GET('/api/v1/households/{id}/recipes/{slug}/nutrition', { params: { path: { id: householdId, slug } } }), [householdId, slug]);
-  // Le temps réel des dernières cuissons : rien à montrer si la requête échoue.
-  const measured = useLoad(() => api.GET('/api/v1/households/{id}/recipes/{slug}/measured', { params: { path: { id: householdId, slug } } }), [householdId, slug]);
-  const members = useCached(`members:${householdId}`, () => api.GET('/api/v1/households/{id}/members', { params: { path: { id: householdId } } }));
+  // Les textes sont rendus par le serveur : pour les portions choisies, sinon le créneau ouvert, sinon le foyer au dîner.
+  const [servings, setServings] = useState<number | null>(null);
   const planned = useCached(`menu:${householdId}:${weekStart ?? ''}`, async () =>
     slotId && weekStart
       ? api.GET('/api/v1/households/{id}/menus/{week_start}', { params: { path: { id: householdId, week_start: weekStart } } })
       : { data: null },
   );
-  const [chosen, setChosen] = useState<string | null>(null);
   const slot = planned.data?.slots.find((s) => s.id === slotId) ?? null;
+  const query = servings != null ? { servings } : slot ? { date: slot.date, meal: slot.meal } : {};
+  const recipe = useCached(`recipe:${householdId}:${slug}:${JSON.stringify(query)}`, () =>
+    api.GET('/api/v1/households/{id}/recipes/{slug}', { params: { path: { id: householdId, slug }, query } }),
+  );
+  // Pendant qu'un autre rendu se charge, la recette reste affichée.
+  const [last, setLast] = useState<Recipe | undefined>(undefined);
+  if (recipe.data && recipe.data !== last) setLast(recipe.data);
+  // Les apports de ta portion : rien à montrer si la requête échoue.
+  const nutrition = useLoad(() => api.GET('/api/v1/households/{id}/recipes/{slug}/nutrition', { params: { path: { id: householdId, slug } } }), [householdId, slug]);
+  // Le temps réel des dernières cuissons : rien à montrer si la requête échoue.
+  const measured = useLoad(() => api.GET('/api/v1/households/{id}/recipes/{slug}/measured', { params: { path: { id: householdId, slug } } }), [householdId, slug]);
+  const members = useCached(`members:${householdId}`, () => api.GET('/api/v1/households/{id}/members', { params: { path: { id: householdId } } }));
+  const [chosen, setChosen] = useState<string | null>(null);
   const slotWarnings = slot && planned.data ? warningsOf(planned.data.warnings, slot.id) : [];
   const gapText = measuredText(measured.data?.summary);
   const back = slotId ? <Back href="/" label="Cette semaine" /> : <Back href="/recettes" label="Recettes" />;
 
-  const data = recipe.data;
+  const data = recipe.data ?? (last?.slug === slug ? last : undefined);
   if (!data) {
     return (
       <Screen>
@@ -138,13 +146,19 @@ function RecipeView({ householdId, slug, slotId, weekStart }: { householdId: str
 
       <Columns weights={[2, 3]}>
         <Stack gap={space[5]}>
-          <Ingredients lines={data.ingredients} members={members.data} slot={slot} />
+          <Ingredients lines={data.ingredients} members={members.data} slot={slot} servings={servings} />
           <RecipeSubstitutions householdId={householdId} recipe={data} editable={!data.community || !!me?.instance_admin} onChange={() => void recipe.reload()} />
           <Cahier householdId={householdId} recipe={data} onChange={() => void recipe.reload()} />
           <CommunityCard householdId={householdId} recipe={data} onChange={() => void recipe.reload()} />
           {data.community ? <Discussion householdId={householdId} recipe={data} onChange={() => void recipe.reload()} /> : null}
         </Stack>
-        <Steps variant={variant} householdId={householdId} recipe={data} onChange={() => void recipe.reload()} />
+        <Steps
+          variant={variant}
+          householdId={householdId}
+          recipe={data}
+          onServings={(n) => setServings(Math.min(99, Math.max(1, n)))}
+          onChange={() => void recipe.reload()}
+        />
       </Columns>
     </Screen>
   );
@@ -238,10 +252,14 @@ function Planned({ slot, warnings }: { slot: MenuSlot; warnings: Warning[] }) {
  * Quantités pour tout le foyer (barème de chacun), ou pour le créneau ouvert depuis un menu ; détail par membre à la
  * demande.
  */
-function Ingredients({ lines, members, slot }: { lines: RecipeLine[]; members?: Member[]; slot: MenuSlot | null }) {
+function Ingredients({ lines, members, slot, servings }: { lines: RecipeLine[]; members?: Member[]; slot: MenuSlot | null; servings: number | null }) {
   const [detail, setDetail] = useState(false);
-  const eaters: Eater[] = slot ? slotEaters(slot) : (members ?? []).map((m) => ({ name: m.name, portions: m.portions }));
-  const who = slot
+  // Des portions choisies sur la page : des portions standard, sans détail par membre.
+  const scale = servings != null ? { protein: servings, starch: servings, veg: servings, fat: servings, other: servings } : (slot?.scale ?? null);
+  const eaters: Eater[] = servings != null ? [] : slot ? slotEaters(slot) : (members ?? []).map((m) => ({ name: m.name, portions: m.portions }));
+  const who = servings != null
+    ? `${portionsText(servings)} standard.`
+    : slot
     ? `Pour ${servingsLabel(slot)}${eaters.length ? ` : ${eaters.map((e) => e.name).join(', ')}` : ''}.`
     : eaters.length
       ? `Pour le foyer : ${eaters.map((e) => e.name).join(', ')}.`
@@ -252,7 +270,7 @@ function Ingredients({ lines, members, slot }: { lines: RecipeLine[]; members?: 
       <Body tone="muted" size={15}>{who}</Body>
       <View>
         {lines.map((line, i) => (
-          <IngredientRow key={`${line.ingredient}-${i}`} line={line} eaters={eaters} slot={slot} detail={detail} last={i === lines.length - 1} />
+          <IngredientRow key={`${line.ingredient}-${i}`} line={line} eaters={eaters} scale={scale} detail={detail} last={i === lines.length - 1} />
         ))}
       </View>
       {eaters.length > 1 ? (
@@ -264,11 +282,12 @@ function Ingredients({ lines, members, slot }: { lines: RecipeLine[]; members?: 
   );
 }
 
-function IngredientRow({ line, eaters, slot, detail, last }: { line: RecipeLine; eaters: Eater[]; slot: MenuSlot | null; detail: boolean; last: boolean }) {
+function IngredientRow({ line, eaters, scale, detail, last }: { line: RecipeLine; eaters: Eater[]; scale: MenuSlot['scale'] | null; detail: boolean; last: boolean }) {
   const { palette, fonts, weights } = useTheme();
-  // Pour un créneau, le total vient de son multiplicateur (qui tient compte d'un nombre fixé) ; le détail, des mangeurs.
+  // Pour un créneau ou des portions choisies, le total vient du multiplicateur (qui tient compte d'un nombre fixé) ;
+  // le détail, des mangeurs.
   const byEater = scaleLine(line, eaters);
-  const scaled = slot ? { total: scaleWith(line, slot.scale).total, perEater: byEater.perEater } : byEater;
+  const scaled = scale ? { total: scaleWith(line, scale).total, perEater: byEater.perEater } : byEater;
   // La forme d'achat seulement quand elle change les courses : sec va de soi (riz, épices).
   const shown = line.state === 'frozen' || line.state === 'canned' || line.state === 'cooked';
   const notes = [shown ? ingredientStates[line.state].toLowerCase() : null, line.optional ? 'facultatif' : null, line.note]
@@ -330,14 +349,30 @@ function notesOf(notes: Feedback[], keys: string[]): Feedback[] {
 }
 
 /** Le déroulé : les phases du mode rapide, numérotées, et leurs gestes à déplier ; les notes du cahier sous l'étape. */
-function Steps({ variant, householdId, recipe, onChange }: { variant: Variant; householdId: string; recipe: Recipe; onChange: () => void }) {
+function Steps({ variant, householdId, recipe, onServings, onChange }: { variant: Variant; householdId: string; recipe: Recipe; onServings: (n: number) => void; onChange: () => void }) {
   const { palette, fonts, weights } = useTheme();
   const [open, setOpen] = useState<number | null>(null);
   const [writing, setWriting] = useState<string | null>(null);
   const [proposing, setProposing] = useState<string | null>(null);
+  const servings = recipe.rendered_servings;
+  const badge = unrenderedText(recipe.unrendered);
   return (
     <Card>
-      <Title level={2}>Déroulé</Title>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <Title level={2}>Déroulé</Title>
+        {servings != null ? (
+          <Row gap={space[1]}>
+            <Button kind="quiet" label="−" accessibilityLabel="Une portion de moins" disabled={servings <= 1} onPress={() => onServings(servings - 1)} />
+            <Body size={16}>{portionsText(servings)}</Body>
+            <Button kind="quiet" label="+" accessibilityLabel="Une portion de plus" disabled={servings >= 99} onPress={() => onServings(servings + 1)} />
+          </Row>
+        ) : null}
+      </Row>
+      {badge ? (
+        <Tag tone="warn" icon="note">
+          {badge}
+        </Tag>
+      ) : null}
       <View style={{ gap: space[5] }}>
         {variant.phases.map((phase, i) => (
           <View key={`${variant.id}-${i}`} style={{ flexDirection: 'row', gap: space[4] }}>
@@ -356,7 +391,7 @@ function Steps({ variant, householdId, recipe, onChange }: { variant: Variant; h
                     </Tag>
                   ))}
               </Row>
-              <Body size={17}>{phase.text}</Body>
+              <Body size={17}>{phase.rendered?.text ?? phase.text}</Body>
               <Notes notes={notesOf(recipe.notes, [phase.key, ...phase.steps.map((s) => s.key)])} householdId={householdId} community={recipe.community} onChange={onChange} />
               {proposing === phase.key ? (
                 <ProposalForm
@@ -401,7 +436,7 @@ function Steps({ variant, householdId, recipe, onChange }: { variant: Variant; h
                 <View style={{ gap: space[2], paddingLeft: space[3], borderLeftWidth: 2, borderLeftColor: palette.line }}>
                   {phase.steps.map((step, j) => (
                     <Body key={j} size={16}>
-                      {step.text}
+                      {step.rendered?.text ?? step.text}
                       {step.timer_s ? ` (${formatDuration(Math.max(1, Math.round(step.timer_s / 60)))})` : ''}
                       {step.video_url ? ' ▶ geste en vidéo' : ''}
                     </Body>

@@ -32,6 +32,9 @@ type Phase = Variant['phases'][number];
 
 const unitOptions = (Object.keys(units) as Unit[]).map((value) => ({ value, label: units[value] }));
 const roleOptions = (Object.keys(portionRoles) as PortionRole[]).map((value) => ({ value, label: portionRoles[value] }));
+/** Arrondi de cuisine d'une ligne en pièces : la quantité pour le foyer s'arrondit au-dessus. */
+const roundLabels = { none: 'Au plus juste', piece: 'À la pièce', half: 'Au demi' } as const;
+const roundOptions = (Object.keys(roundLabels) as (keyof typeof roundLabels)[]).map((value) => ({ value, label: roundLabels[value] }));
 const stateOptions = (Object.keys(ingredientStates) as IngredientState[]).map((value) => ({ value, label: ingredientStates[value] }));
 const aisleOptions = (Object.keys(aisles) as Aisle[]).map((value) => ({ value, label: aisles[value] }));
 const monthLetters = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
@@ -373,7 +376,7 @@ function LineEditor({ line, name, onChange, onRemove }: { line: Line; name: stri
         <Body tone="muted" size={15} style={{ textDecorationLine: 'underline' }}>
           {open
             ? 'Moins de réglages'
-            : [portionRoles[line.role], ingredientStates[line.state ?? 'fresh'].toLowerCase(), line.optional ? 'facultatif' : null, line.per_batch ? 'pour le plat' : null, line.note]
+            : [portionRoles[line.role], ingredientStates[line.state ?? 'fresh'].toLowerCase(), line.optional ? 'facultatif' : null, line.per_batch ? 'pour le plat' : null, line.round ? roundLabels[line.round].toLowerCase() : null, line.note]
                 .filter(Boolean)
                 .join(', ')}
         </Body>
@@ -381,15 +384,25 @@ function LineEditor({ line, name, onChange, onRemove }: { line: Line; name: stri
       {open ? (
         <Stack>
           <Body size={15}>Unité</Body>
-          <Choice label="Unité" options={unitOptions} value={line.unit} onChange={(unit) => onChange({ unit })} />
+          <Choice label="Unité" options={unitOptions} value={line.unit} onChange={(unit) => onChange(unit === 'piece' ? { unit } : { unit, round: null })} />
           <Body size={15}>Dans le barème</Body>
           <Choice label="Rôle" options={roleOptions} value={line.role} onChange={(role) => onChange({ role })} />
           <Body size={15}>Acheté</Body>
           <Choice label="État" options={stateOptions} value={line.state ?? 'fresh'} onChange={(state) => onChange({ state })} />
           <Row>
             <Pill label="Facultatif" selected={!!line.optional} onPress={() => onChange({ optional: !line.optional })} />
-            <Pill label="Pour le plat entier" selected={!!line.per_batch} onPress={() => onChange({ per_batch: !line.per_batch })} />
+            <Pill
+              label="Pour le plat entier"
+              selected={!!line.per_batch}
+              onPress={() => onChange(line.per_batch ? { per_batch: false } : { per_batch: true, round: null })}
+            />
           </Row>
+          {line.unit === 'piece' && !line.per_batch ? (
+            <>
+              <Body size={15}>Pour le foyer, arrondir</Body>
+              <Choice label="Arrondi" options={roundOptions} value={line.round ?? 'none'} onChange={(round) => onChange({ round: round === 'none' ? null : round })} />
+            </>
+          ) : null}
           <Field label="Note" placeholder="ou colin ; sur la moitié ados…" value={line.note ?? ''} onChangeText={(note) => onChange({ note: note || null })} />
           <Button kind="danger" label="Retirer l’ingrédient" onPress={onRemove} />
         </Stack>

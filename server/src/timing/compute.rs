@@ -99,6 +99,20 @@ impl<'a> Acc<'a> {
     }
 
     /// Secondes de découpe d'une coupe, rythme du foyer compris.
+    /// Somme d'une grandeur (pièces, kilos) des lignes citées ; une ligne qui n'en a pas rend le calcul incomplet.
+    fn sum(&mut self, codes: &[String], of: impl Fn(&LineMass) -> Option<f64>) -> f64 {
+        let mut total = 0.0;
+        for code in codes {
+            for line in self.lines(code) {
+                match of(line) {
+                    Some(v) => total += v,
+                    None => self.complete = false,
+                }
+            }
+        }
+        total
+    }
+
     fn cut_s(&mut self, code: &str, cut: Cut, shape_g: Option<f32>) -> f64 {
         let mut seconds = 0.0;
         let mut complete = true;
@@ -205,7 +219,20 @@ impl<'a> Acc<'a> {
                 wait_s,
                 background,
                 join,
-            } => (f64::from(*active_s), f64::from(*wait_s), *background, *join),
+                per_piece_s,
+                per_kg_s,
+                lines,
+                ..
+            } => {
+                let mut active = f64::from(*active_s);
+                if let Some(s) = per_piece_s {
+                    active += f64::from(*s) * self.sum(lines, |l| l.pieces);
+                }
+                if let Some(s) = per_kg_s {
+                    active += f64::from(*s) * self.sum(lines, |l| l.kg);
+                }
+                (active, f64::from(*wait_s), *background, *join)
+            }
             StepTime::Prep { cuts } => {
                 let seconds: f64 = cuts
                     .iter()
@@ -380,12 +407,71 @@ mod tests {
     }
 
     fn fixed(active_s: i32, wait_s: i32, background: bool, join: bool) -> StepTime {
-        StepTime::Fixed {
-            active_s,
-            wait_s,
-            background,
-            join,
-        }
+        StepTime::fixed(active_s, wait_s, background, join)
+    }
+
+    fn pieces(code: &str, n: f64) -> LineMass {
+        LineMass::new(
+            code,
+            IngredientState::Fresh,
+            false,
+            Some(n),
+            Unit::Piece,
+            Some(60.0),
+            None,
+            IngredientPrep::default(),
+        )
+    }
+
+    /// Casser les œufs : 30 s, plus 20 s par œuf ; à 8 portions d'un œuf, 190 s.
+    #[test]
+    fn oeufs_au_nombre() {
+        let eggs = StepTime::Fixed {
+            active_s: 30,
+            wait_s: 0,
+            background: false,
+            join: false,
+            per_piece_s: Some(20),
+            per_kg_s: None,
+            lines: vec!["egg".into()],
+            once: false,
+        };
+        let t = run(&[day(vec![eggs.clone()])], &[pieces("egg", 8.0)]);
+        assert_eq!(t.active_min, 4, "30 + 8 × 20 = 190 s");
+        assert!(t.complete);
+        let t = run(&[day(vec![eggs])], &[pieces("egg", 2.0)]);
+        assert_eq!(t.active_min, 2, "30 + 2 × 20 = 70 s");
+    }
+
+    /// Égoutter, mélanger : au kilo des lignes citées ; une ligne sans masse rend le calcul incomplet.
+    #[test]
+    fn fixe_au_kilo() {
+        let mix = StepTime::Fixed {
+            active_s: 0,
+            wait_s: 0,
+            background: false,
+            join: false,
+            per_piece_s: None,
+            per_kg_s: Some(120),
+            lines: vec!["pasta".into(), "salt".into()],
+            once: false,
+        };
+        let salt = LineMass::new(
+            "salt",
+            IngredientState::Fresh,
+            false,
+            None,
+            Unit::G,
+            None,
+            None,
+            IngredientPrep::default(),
+        );
+        let t = run(
+            &[day(vec![mix])],
+            &[grams("pasta", 2000.0, IngredientPrep::default()), salt],
+        );
+        assert_eq!(t.active_min, 4, "2 kg × 120 s");
+        assert!(!t.complete);
     }
 
     fn cut(code: &str, cut: Cut) -> CutLine {

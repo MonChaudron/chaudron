@@ -24,6 +24,7 @@ test('une recette lue redevient le corps du PUT', () => {
     ingredients: [
       { ingredient: 'minced_beef', ingredient_id: 'x', name: 'Bœuf haché', state: 'fresh', qty: 150, unit: 'g', role: 'protein', optional: false, per_batch: false, note: null },
       { ingredient: 'coriander', ingredient_id: 'y', name: 'Coriandre', state: 'fresh', qty: null, unit: 'g', role: 'other', optional: true, per_batch: false, note: 'au goût' },
+      { ingredient: 'garlic', ingredient_id: 'z', name: 'Ail', state: 'fresh', qty: 0.4, unit: 'piece', role: 'other', optional: false, per_batch: false, round: 'piece', note: null },
     ],
     variants: [
       {
@@ -43,6 +44,7 @@ test('une recette lue redevient le corps du PUT', () => {
     ingredients: [
       { ingredient: 'minced_beef', state: 'fresh', qty: 150, unit: 'g', role: 'protein', optional: false, per_batch: false, note: null },
       { ingredient: 'coriander', state: 'fresh', qty: null, unit: 'g', role: 'other', optional: true, per_batch: false, note: 'au goût' },
+      { ingredient: 'garlic', state: 'fresh', qty: 0.4, unit: 'piece', role: 'other', optional: false, per_batch: false, round: 'piece', note: null },
     ],
     variants: [
       {

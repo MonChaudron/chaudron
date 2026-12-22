@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { formatDuration, formatQuantity, scaleLine, seasonText, variantDelta } from './recipes.ts';
+import { formatDuration, formatQuantity, roundQty, scaleLine, seasonText, portionsText, unrenderedText, variantDelta } from './recipes.ts';
 
 const adult = { protein: 1, starch: 1, veg: 1, fat: 1, other: 1 };
 const teen = { protein: 1, starch: 2, veg: 1, fat: 1, other: 1 };
@@ -39,6 +39,24 @@ test('ce qui ne suit pas les portions, et le « au goût »', () => {
   assert.deepEqual(salt.perEater, []);
   // Personne dans le foyer : la portion standard.
   assert.equal(scaleLine({ qty: 150, unit: 'g', role: 'protein', per_batch: false }, []).total, 150);
+});
+
+test('arrondi de cuisine : la gousse entière, le poivron au demi', () => {
+  // 0,4 gousse × 3,6 portions de rôle « other » = 1,44 : deux gousses ; le détail par mangeur reste exact.
+  const garlic = scaleLine({ qty: 0.4, unit: 'piece', role: 'other', per_batch: false, round: 'piece' }, family);
+  assert.equal(garlic.total, 2);
+  assert.equal(garlic.perEater[0].qty, 0.4);
+  // Un quart de poivron × 3,6 = 0,9 : un demi au-dessus, un.
+  assert.equal(scaleLine({ qty: 0.25, unit: 'piece', role: 'veg', per_batch: false, round: 'half' }, family).total, 1);
+  assert.equal(scaleLine({ qty: 0.25, unit: 'piece', role: 'veg', per_batch: false, round: 'half' }, family.slice(0, 2)).total, 0.5);
+  // Sans mangeur, la portion standard arrondie : une gousse, pas 0,4.
+  assert.equal(scaleLine({ qty: 0.4, unit: 'piece', role: 'other', per_batch: false, round: 'piece' }, []).total, 1);
+  // Pour le plat entier : pas d'arrondi.
+  assert.equal(scaleLine({ qty: 0.5, unit: 'piece', role: 'other', per_batch: true, round: 'piece' }, family).total, 0.5);
+  // Un flottant qui dépasse l'entier d'un rien ne prend pas une pièce de plus.
+  assert.equal(roundQty(3.0000000000000004, 'piece'), 3);
+  assert.equal(roundQty(1.5000000000000002, 'half'), 1.5);
+  assert.equal(roundQty(1.44, null), 1.44);
 });
 
 test('quantités lisibles', () => {
@@ -84,4 +102,15 @@ test('saison', () => {
   assert.equal(seasonText([1, 6, 7]), 'en janvier, juin, juillet');
   assert.equal(seasonText([]), '');
   assert.equal(seasonText([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), '');
+});
+
+test('unrenderedText', () => {
+  assert.equal(unrenderedText(0), null);
+  assert.equal(unrenderedText(1), '1 texte écrit pour un nombre fixe de portions : à reprendre avec des quantités qui suivent.');
+  assert.equal(unrenderedText(3), '3 textes écrits pour un nombre fixe de portions : à reprendre avec des quantités qui suivent.');
+});
+
+test('textes rendus pour combien', () => {
+  assert.equal(portionsText(1), 'Pour 1 portion');
+  assert.equal(portionsText(6), 'Pour 6 portions');
 });

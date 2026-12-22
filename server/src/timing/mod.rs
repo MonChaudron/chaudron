@@ -27,6 +27,10 @@ const SEED: &str = include_str!("../../data/decoupe.tsv");
 
 /// Un geste ne dure pas plus d'une journée.
 const MAX_S: i32 = 24 * 3600;
+/// Temps d'un geste fixe par pièce des lignes citées, au plus.
+const MAX_PER_PIECE_S: i32 = 600;
+/// Temps d'un geste fixe par kilo des lignes citées, au plus.
+const MAX_PER_KG_S: i32 = 3600;
 
 text_enum! {
     /// Coupe d'un ingrédient : son temps de base par kilo est dans le barème du code.
@@ -114,6 +118,18 @@ pub enum StepTime {
         /// Attendre la fin des minuteurs en cours avant de commencer.
         #[serde(default, skip_serializing_if = "is_false")]
         join: bool,
+        /// Secondes actives en plus par pièce des `lines` (casser les œufs), de 0 à 600.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per_piece_s: Option<i32>,
+        /// Secondes actives en plus par kilo des `lines` (égoutter, mélanger), de 0 à 3 600.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per_kg_s: Option<i32>,
+        /// Lignes de la recette comptées par `per_piece_s` ou `per_kg_s` (leurs codes).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<String>,
+        /// Ne se répète pas d'un tour à l'autre quand on fait la recette deux fois (préchauffer le four).
+        #[serde(default, skip_serializing_if = "is_false")]
+        once: bool,
     },
     /// Découpe : suit la masse des ingrédients, par le barème.
     Prep { cuts: Vec<CutLine> },
@@ -138,6 +154,22 @@ pub enum StepTime {
         #[serde(default, skip_serializing_if = "is_false")]
         join: bool,
     },
+}
+
+impl StepTime {
+    /// Un temps fixe simple, sans temps par pièce ni par kilo.
+    pub fn fixed(active_s: i32, wait_s: i32, background: bool, join: bool) -> Self {
+        Self::Fixed {
+            active_s,
+            wait_s,
+            background,
+            join,
+            per_piece_s: None,
+            per_kg_s: None,
+            lines: Vec::new(),
+            once: false,
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -280,12 +312,33 @@ fn check_time(label: &str, time: &StepTime, codes: &HashSet<&str>) -> ApiResult<
     };
     match time {
         StepTime::Fixed {
-            active_s, wait_s, ..
+            active_s,
+            wait_s,
+            per_piece_s,
+            per_kg_s,
+            lines,
+            ..
         } => {
             if !seconds(&[*active_s, *wait_s]) {
                 return Err(ApiError::invalid(format!(
                     "{label} : temps d'un geste de 0 à 24 h."
                 )));
+            }
+            if per_piece_s.is_some_and(|s| !(0..=MAX_PER_PIECE_S).contains(&s))
+                || per_kg_s.is_some_and(|s| !(0..=MAX_PER_KG_S).contains(&s))
+            {
+                return Err(ApiError::invalid(format!(
+                    "{label} : de 0 à {MAX_PER_PIECE_S} s par pièce, de 0 à {MAX_PER_KG_S} s par kilo."
+                )));
+            }
+            let scaled = per_piece_s.is_some() || per_kg_s.is_some();
+            if scaled == lines.is_empty() {
+                return Err(ApiError::invalid(format!(
+                    "{label} : un temps par pièce ou par kilo cite les lignes comptées (`lines`), et seulement lui."
+                )));
+            }
+            for code in lines {
+                known(code)?;
             }
         }
         StepTime::Prep { cuts } => {
@@ -439,6 +492,8 @@ mod tests {
     fn step_time_serde() {
         let examples = [
             json!({"kind": "fixed", "active_s": 60, "wait_s": 600, "background": true}),
+            json!({"kind": "fixed", "active_s": 30, "wait_s": 0, "per_piece_s": 8, "lines": ["egg"]}),
+            json!({"kind": "fixed", "active_s": 15, "wait_s": 600, "background": true, "once": true}),
             json!({"kind": "prep", "cuts": [{"ingredient": "chou_vert", "cut": "fine"},
                                             {"ingredient": "minced_beef", "cut": "shape", "shape_g": 75.0}]}),
             json!({"kind": "batch", "vessel": "wok", "use": "sear", "ingredients": ["pork"],
@@ -467,12 +522,7 @@ mod tests {
 
     #[test]
     fn variante_tout_ou_rien() {
-        let fixed = StepTime::Fixed {
-            active_s: 60,
-            wait_s: 0,
-            background: false,
-            join: false,
-        };
+        let fixed = StepTime::fixed(60, 0, false, false);
         assert!(!check_variant("Wok", &[(None, vec![None, None])], &codes()).unwrap());
         assert!(
             check_variant("Wok", &[(None, vec![Some(&fixed), Some(&fixed)])], &codes()).unwrap()
@@ -480,6 +530,33 @@ mod tests {
         assert!(check_variant("Wok", &[(Some(&fixed), vec![])], &codes()).unwrap());
         assert!(check_variant("Wok", &[(None, vec![Some(&fixed), None])], &codes()).is_err());
         assert!(check_variant("Wok", &[(Some(&fixed), vec![Some(&fixed)])], &codes()).is_err());
+    }
+
+    #[test]
+    fn fixe_par_piece_verifie() {
+        let ok = |per_piece_s: Option<i32>, per_kg_s: Option<i32>, lines: &[&str]| {
+            let time = StepTime::Fixed {
+                active_s: 30,
+                wait_s: 0,
+                background: false,
+                join: false,
+                per_piece_s,
+                per_kg_s,
+                lines: lines.iter().map(|c| (*c).to_owned()).collect(),
+                once: false,
+            };
+            check_variant("Wok", &[(Some(&time), vec![])], &codes()).is_ok()
+        };
+        assert!(ok(Some(8), None, &["pork"]));
+        assert!(ok(None, Some(3600), &["pork", "onion"]));
+        // Sans ligne, avec une ligne inconnue, ou des lignes sans temps à multiplier : refusé.
+        assert!(!ok(Some(8), None, &[]));
+        assert!(!ok(Some(8), None, &["carrot"]));
+        assert!(!ok(None, None, &["pork"]));
+        // Bornes : 600 s par pièce, 3 600 s par kilo.
+        assert!(!ok(Some(601), None, &["pork"]));
+        assert!(!ok(None, Some(3601), &["pork"]));
+        assert!(!ok(Some(-1), None, &["pork"]));
     }
 
     #[test]

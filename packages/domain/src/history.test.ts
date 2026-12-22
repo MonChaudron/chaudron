@@ -72,6 +72,16 @@ test('changements clé à clé, avec leur place', () => {
   assert.deepEqual(changes[3].fields[1], { field: 'timer_s', before: 720, after: 840 });
 });
 
+test('l’arrondi d’une ligne est un changement', () => {
+  const after = edit((c) => {
+    (c.ingredients[0] as VersionLine).round = 'piece';
+  });
+  assert.deepEqual(
+    diffRecipes(base, after).map((c) => [c.where, c.fields]),
+    [['Ingrédient : minced_beef', [{ field: 'round', before: null, after: 'piece' }]]],
+  );
+});
+
 test('une étape déplacée garde sa clé : ce n’est pas un ajout', () => {
   const after = edit((c) => {
     (c.variants[0].phases as VersionPhase[]).reverse();

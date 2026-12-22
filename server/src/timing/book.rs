@@ -15,6 +15,7 @@ use crate::{
     ingredients::NewIngredient,
     members::Portions,
     menus::Day,
+    portions::{self, Round},
     recipes::RecipeInput,
     text::code,
     types::{IngredientState, PortionRole, Unit},
@@ -40,6 +41,7 @@ pub(crate) struct TLine {
     pub role: PortionRole,
     pub optional: bool,
     pub per_batch: bool,
+    pub round: Option<Round>,
 }
 
 /// Une variante : ses phases chiffrées (aucune si elle n'a pas de données de temps) et ses temps saisis.
@@ -136,6 +138,7 @@ struct LineRow {
     role: PortionRole,
     optional: bool,
     per_batch: bool,
+    round: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -183,7 +186,7 @@ impl Book {
             ..Self::default()
         };
         let lines: Vec<LineRow> = sqlx::query_as(concat!("SELECT r.slug, r.id AS recipe_id, l.ingredient_id, i.code, l.state, l.qty, l.unit, l.role,
-                    l.optional, l.per_batch
+                    l.optional, l.per_batch, l.round
              FROM recipe_ingredients l JOIN recipes r ON r.id = l.recipe_id
              JOIN ingredients i ON i.id = l.ingredient_id
              WHERE ", visible!(), " ORDER BY r.slug, l.position"))
@@ -219,6 +222,7 @@ impl Book {
                 role: l.role,
                 optional: l.optional,
                 per_batch: l.per_batch,
+                round: Round::of(l.round.as_deref()),
             });
         }
         let tags: Vec<(String, Vec<String>)> = sqlx::query_as(concat!(
@@ -360,6 +364,7 @@ impl Book {
                     role: l.role,
                     optional: l.optional,
                     per_batch: l.per_batch,
+                    round: l.round,
                 }
             })
             .collect();
@@ -527,14 +532,13 @@ impl Book {
     }
 
     fn mass(&self, line: &TLine, scale: &Portions, swaps: Option<&Swaps>) -> LineMass {
-        let qty = line.qty.map(|q| {
-            let q = f64::from(q);
-            if line.per_batch {
-                q
-            } else {
-                q * f64::from(scale.for_role(line.role))
-            }
-        });
+        let qty = portions::qty(
+            line.qty,
+            line.per_batch,
+            line.round,
+            scale.for_role(line.role),
+        )
+        .map(f64::from);
         let swap = line.ingredient_id.and_then(|id| {
             let key = format!("{id}:{}:{}", line.state.as_str(), line.unit.as_str());
             swaps?.get(&key).filter(|s| {
@@ -590,12 +594,9 @@ fn tweak_phases(phases: &[PhaseTime], tweak: &Tweak) -> Vec<PhaseTime> {
                         background,
                         join,
                         ..
-                    } if tweak.fill_once => times.push(StepTime::Fixed {
-                        active_s: *active_s,
-                        wait_s: *wait_s,
-                        background: *background,
-                        join: *join,
-                    }),
+                    } if tweak.fill_once => {
+                        times.push(StepTime::fixed(*active_s, *wait_s, *background, *join))
+                    }
                     StepTime::Batch {
                         vessel,
                         use_: Use::Fill,

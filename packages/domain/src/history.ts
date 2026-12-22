@@ -10,6 +10,7 @@ export interface VersionLine {
   role?: string;
   optional?: boolean;
   per_batch?: boolean;
+  round?: string | null;
   note?: string | null;
 }
 
@@ -131,7 +132,7 @@ function fields(before: object, after: object, names: readonly string[]): FieldC
   return names.filter((name) => !same(b[name], a[name])).map((field) => ({ field, before: b[field] ?? null, after: a[field] ?? null }));
 }
 
-const LINE_FIELDS = ['ingredient', 'state', 'qty', 'unit', 'role', 'optional', 'per_batch', 'note'] as const;
+const LINE_FIELDS = ['ingredient', 'state', 'qty', 'unit', 'role', 'optional', 'per_batch', 'round', 'note'] as const;
 const VARIANT_FIELDS = ['label', 'equipment', 'active_min', 'total_min', 'vessels', 'is_default'] as const;
 const PHASE_FIELDS = ['title', 'text', 'spoken_text', 'timer_s', 'day_offset'] as const;
 const STEP_FIELDS = ['text', 'spoken_text', 'timer_s', 'video_url', 'equipment'] as const;
@@ -238,6 +239,7 @@ export const fieldLabels: Record<string, string> = {
   role: 'Rôle',
   optional: 'Facultatif',
   per_batch: 'Par fournée',
+  round: 'Arrondi',
   note: 'Note',
   label: 'Nom',
   equipment: 'Matériel',
