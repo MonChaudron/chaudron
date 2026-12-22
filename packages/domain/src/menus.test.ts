@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { addDays, copySlots, currentMenu, dayLabel, fillLimits, nextMenuStart, scaleWith, servingsText, slotEaters, timingMinutes, timingText, weekDays, weekdayLimitText } from './menus.ts';
+import { addDays, copySlots, currentMenu, dayLabel, fillLimits, measuredText, nextMenuStart, paceText, scaleWith, servingsText, slotEaters, timingMinutes, timingText, weekDays, weekdayLimitText } from './menus.ts';
 
 test('dates : jours suivants, au-delà du mois et de l’année', () => {
   assert.equal(addDays('2026-10-18', 1), '2026-10-19');
@@ -133,4 +133,19 @@ test('temps du soir : en semaine, le week-end', () => {
   assert.deepEqual(fillLimits(null, 'weekend', null), none);
   assert.deepEqual(fillLimits(['', '', '', '', '', '', ''], 'weekend', '45'), ['', '', '', '', '', '45', '45']);
   assert.deepEqual(fillLimits(null, 'week', '30', ''), ['30', '30', '30', '30', '30', '', '']);
+});
+
+test('temps réel : l’écart ne se dit qu’au-delà de 25 %', () => {
+  assert.equal(measuredText(null), null);
+  assert.equal(measuredText({ count: 2, computed_min: 43, measured_min: 50, notable: false }), null);
+  assert.equal(measuredText({ count: 3, computed_min: 43, measured_min: 62, notable: true }), 'Chez vous : 62 min, calculé : 45 min');
+  assert.equal(measuredText({ count: 1, computed_min: 43, measured_min: 30, notable: true }), 'Chez vous : 30 min, calculé : 45 min');
+});
+
+test('rythme du foyer : pas avant trois cuissons, puis en pourcentage du barème', () => {
+  assert.equal(paceText(1, 0), 'Pas encore mesuré : il faut 3 cuissons suivies sur l’Echo Show (encore 3).');
+  assert.equal(paceText(1, 2), 'Pas encore mesuré : il faut 3 cuissons suivies sur l’Echo Show (encore 1).');
+  assert.equal(paceText(1.02, 4), 'Au rythme du barème (4 cuissons mesurées).');
+  assert.equal(paceText(1.2, 5), 'Découpe 20 % plus lente que le barème (5 cuissons mesurées).');
+  assert.equal(paceText(0.75, 3), 'Découpe 25 % plus rapide que le barème (3 cuissons mesurées).');
 });

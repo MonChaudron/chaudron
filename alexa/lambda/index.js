@@ -236,7 +236,19 @@ function creer(outils = { client: chaudron.client, maintenant: () => new Date() 
       switch (Alexa.getIntentName(hi.requestEnvelope)) {
         case 'AMAZON.NextIntent': {
           const place = p.suivante(c);
-          if (!place) return repondre(hi, 'C’était la dernière étape. Bon appétit !', e.vueEtape(c));
+          if (!place) {
+            // La même place, encore : le serveur y lit la fin de la cuisson (le temps réel), sans la fermer.
+            const fin = await f.api.cuisiner(f.id, {
+              recipe: c.recipe.slug,
+              variant: c.variant,
+              date: c.date,
+              meal: c.meal,
+              mode: c.mode,
+              phase: c.phase,
+              step: c.step,
+            });
+            return repondre(hi, 'C’était la dernière étape. Bon appétit !', e.vueEtape(fin));
+          }
           return aller(hi, f, c, place);
         }
         case 'AMAZON.PreviousIntent': {

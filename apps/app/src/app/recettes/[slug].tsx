@@ -15,6 +15,7 @@ import {
   space,
   splitTitle,
   timingMinutes,
+  measuredText,
   timingText,
   todayIso,
   variantDelta,
@@ -62,6 +63,8 @@ function RecipeView({ householdId, slug, slotId, weekStart }: { householdId: str
   );
   // Les apports de ta portion : rien à montrer si la requête échoue.
   const nutrition = useLoad(() => api.GET('/api/v1/households/{id}/recipes/{slug}/nutrition', { params: { path: { id: householdId, slug } } }), [householdId, slug]);
+  // Le temps réel des dernières cuissons : rien à montrer si la requête échoue.
+  const measured = useLoad(() => api.GET('/api/v1/households/{id}/recipes/{slug}/measured', { params: { path: { id: householdId, slug } } }), [householdId, slug]);
   const members = useCached(`members:${householdId}`, () => api.GET('/api/v1/households/{id}/members', { params: { path: { id: householdId } } }));
   const planned = useCached(`menu:${householdId}:${weekStart ?? ''}`, async () =>
     slotId && weekStart
@@ -71,6 +74,7 @@ function RecipeView({ householdId, slug, slotId, weekStart }: { householdId: str
   const [chosen, setChosen] = useState<string | null>(null);
   const slot = planned.data?.slots.find((s) => s.id === slotId) ?? null;
   const slotWarnings = slot && planned.data ? warningsOf(planned.data.warnings, slot.id) : [];
+  const gapText = measuredText(measured.data?.summary);
   const back = slotId ? <Back href="/" label="Cette semaine" /> : <Back href="/recettes" label="Recettes" />;
 
   const data = recipe.data;
@@ -108,6 +112,7 @@ function RecipeView({ householdId, slug, slotId, weekStart }: { householdId: str
         </Stack>
         {data.description ? <Clamped text={data.description} /> : null}
         <Meta recipe={data} />
+        {gapText ? <Body tone="muted" size={16}>{gapText}</Body> : null}
         {nutrition.data ? <NutritionSummary nutrition={nutrition.data} /> : null}
       </Stack>
       {slot ? <Planned slot={slot} warnings={slotWarnings} /> : null}

@@ -22,6 +22,7 @@ use crate::{
     auth::Caller,
     error::{ApiError, ApiResult, ErrorBody},
     feedback::{self, Feedback, FeedbackKind, FeedbackStatus, NewFeedback, Visibility},
+    measures,
     menus::{self, Day, MenuSlot},
     recipes::{self, Recipe},
     types::{IngredientState, Meal, Scope, Unit, text_enum},
@@ -161,6 +162,11 @@ fn clamp(
         _ => None,
     };
     (phase, step, phase_count, step_count)
+}
+
+/// Le dernier écran de la variante : la dernière phase, et son dernier geste au pas à pas.
+fn is_last(phase: i16, step: Option<i16>, phase_count: i16, step_count: i16) -> bool {
+    phase_count > 0 && phase == phase_count - 1 && step.is_none_or(|s| s == step_count - 1)
 }
 
 /// Les clés de l'écran en cours : celle où va une remarque (le geste au pas à pas, sinon la phase), et toutes celles
@@ -457,7 +463,8 @@ pub async fn put_cooking(
     }
     let slot = slot(&state.db, id, body.date, body.meal, recipe_id).await?;
     let variant = variant_of(&recipe, body.variant.as_deref(), slot.as_ref());
-    let (phase, step, ..) = clamp(&recipe, &variant, body.mode, body.phase, body.step);
+    let (phase, step, phase_count, step_count) =
+        clamp(&recipe, &variant, body.mode, body.phase, body.step);
     let mut tx = state.db.begin().await?;
     // Position précédente de la même cuisson : une avance se note dans le journal, pas un simple rappel.
     let before: Option<(i16, Option<i16>)> = sqlx::query_as(
@@ -529,6 +536,23 @@ pub async fn put_cooking(
         .await?;
     }
     tx.commit().await?;
+    // Au dernier écran, la cuisson est mesurée (et le rythme du foyer recalculé) ; la même place demandée encore dit
+    // la fin (« Alexa, suivant » après la dernière étape), une fois.
+    let again = before == Some((phase, step));
+    if is_last(phase, step, phase_count, step_count)
+        && !(again && measures::ended(&state.db, id, row.started_at).await?)
+    {
+        let cooked = measures::Cooked {
+            recipe: &recipe,
+            recipe_id,
+            variant: &variant,
+            date: body.date,
+            meal: body.meal,
+            started_at: row.started_at,
+        };
+        let end = again.then(OffsetDateTime::now_utc);
+        measures::record(&state.db, id, cooked, end).await?;
+    }
     let cooking = view(&state.db, id, row).await?;
     state.notify(id, "cooking", None, None);
     Ok(Json(cooking))
@@ -552,6 +576,28 @@ pub async fn end_cooking(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     caller.require(&state.db, id, Scope::CookingWrite).await?;
+    // Finie au dernier écran : la fin est dite, si elle ne l'a pas déjà été.
+    if let Some(row) = active(&state.db, id).await? {
+        let recipe = recipes::load_by_id(&state.db, id, row.recipe_id).await?;
+        let (phase, step, phase_count, step_count) =
+            clamp(&recipe, &row.variant_label, row.mode, row.phase, row.step);
+        if is_last(phase, step, phase_count, step_count)
+            && !measures::ended(&state.db, id, row.started_at).await?
+        {
+            let cooked = measures::Cooked {
+                recipe: &recipe,
+                recipe_id: row.recipe_id,
+                variant: &row.variant_label,
+                date: row.date.map(Day),
+                meal: row
+                    .meal
+                    .as_deref()
+                    .and_then(|m| Meal::try_from(m.to_owned()).ok()),
+                started_at: row.started_at,
+            };
+            measures::record(&state.db, id, cooked, Some(OffsetDateTime::now_utc())).await?;
+        }
+    }
     let deleted = sqlx::query("DELETE FROM cooking_sessions WHERE household_id = $1")
         .bind(id)
         .execute(&state.db)

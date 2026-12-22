@@ -5,6 +5,7 @@
 pub mod book;
 pub mod compute;
 pub mod fixes;
+pub mod measure;
 pub mod rates;
 
 use std::collections::HashSet;

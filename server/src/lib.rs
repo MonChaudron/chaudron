@@ -14,6 +14,7 @@ pub mod feedback;
 pub mod households;
 pub mod http;
 pub mod ingredients;
+pub mod measures;
 pub mod members;
 pub mod menus;
 pub mod notifications;
@@ -155,6 +156,9 @@ impl AppState {
         cooking::put_cooking,
         cooking::end_cooking,
         cooking::remark,
+        measures::read_measured,
+        measures::timing_review,
+        measures::correct_prep,
         feedback::list_feedback,
         feedback::create_feedback,
         feedback::update_feedback,
@@ -288,6 +292,7 @@ pub fn app(state: AppState, web_dir: &Path) -> Router {
         .merge(menus::router())
         .merge(shopping::router())
         .merge(cooking::router())
+        .merge(measures::router())
         .merge(feedback::router())
         .merge(community::router())
         .merge(families::router())

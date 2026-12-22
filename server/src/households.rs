@@ -112,6 +112,8 @@ pub struct Household {
     pub active_max_min: Option<Vec<Option<i16>>>,
     /// Rythme de découpe du foyer, calculé à partir de ses cuissons mesurées (1 : le barème).
     pub prep_pace: f32,
+    /// Cuissons mesurées (le rythme se calcule à partir de 3).
+    pub measured_cookings: i64,
 }
 
 #[derive(Serialize, ToSchema, FromRow)]
@@ -158,6 +160,7 @@ async fn load(db: &PgPool, id: Uuid, user_id: Uuid) -> ApiResult<Household> {
         weekly_budget_cents,
         active_max_min,
         prep_pace,
+        measured_cookings: crate::measures::count(db, id).await?,
     })
 }
 

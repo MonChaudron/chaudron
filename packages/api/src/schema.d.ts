@@ -190,6 +190,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/community/ingredients/{id}/prep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Corrige le barème de découpe d'un ingrédient (remplace les quatre valeurs). Admin de l'instance. */
+        put: operations["correct_prep"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/community/ingredients/{id}/price-links/{state}": {
         parameters: {
             query?: never;
@@ -364,6 +381,23 @@ export interface paths {
         post?: never;
         /** Supprime un remplacement (admin) ; les lignes de courses qui l'avaient choisi reviennent à l'ingrédient. */
         delete: operations["delete_substitution"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/community/timing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Écarts du barème mesurés sur toutes les cuissons, et ingrédients découpés sans barème. Admin de l'instance. */
+        get: operations["timing_review"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1000,6 +1034,23 @@ export interface paths {
          *     commentaire, une proposition de changement ou une variante tentée, en attente de l'admin.
          */
         post: operations["create_feedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/households/{id}/recipes/{slug}/measured": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Temps réel des dernières cuissons de la recette, à côté du calculé. */
+        get: operations["read_measured"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1668,6 +1719,28 @@ export interface components {
             state: components["schemas"]["IngredientState"];
             unit: components["schemas"]["Unit"];
         };
+        /** @description Une cuisson mesurée de la recette. */
+        CookingMeasure: {
+            /**
+             * Format: int32
+             * @description Calculé pour ces portions, service compris, en minutes.
+             */
+            computed_min: number;
+            /** Format: date */
+            date?: string | null;
+            /** Format: date-time */
+            ended_at: string;
+            meal?: components["schemas"]["Meal"] | null;
+            /**
+             * Format: int32
+             * @description Réel, en minutes ; ce qui n'a pas été mesuré y compte pour le calculé.
+             */
+            measured_min: number;
+            phases: components["schemas"]["PhaseMeasure"][];
+            /** Format: int32 */
+            servings: number;
+            variant: string;
+        };
         /**
          * @description `fast` : une étape par phase ; `guided` : un écran par geste.
          * @enum {string}
@@ -1721,6 +1794,19 @@ export interface components {
          * @enum {string}
          */
         Cut: "rough" | "slice" | "dice" | "fine" | "grate" | "shape";
+        /** @description Écart d'une coupe, sur les écrans de découpe qui n'en ont qu'une. */
+        CutGap: {
+            /**
+             * Format: int32
+             * @description Au barème seul.
+             */
+            computed_s: number;
+            /** Format: int32 */
+            count: number;
+            cut: components["schemas"]["Cut"];
+            /** Format: int32 */
+            measured_s: number;
+        };
         /** @description Un ingrédient de la recette et sa coupe. */
         CutLine: {
             cut: components["schemas"]["Cut"];
@@ -2041,6 +2127,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             locale: string;
+            /**
+             * Format: int64
+             * @description Cuissons mesurées (le rythme se calcule à partir de 3).
+             */
+            measured_cookings: number;
             name: string;
             /**
              * Format: float
@@ -2168,6 +2259,20 @@ export interface components {
             food_name?: string | null;
             state: components["schemas"]["IngredientState"];
         };
+        /** @description Écart d'un ingrédient, sur les écrans de découpe qui n'ont que lui, et son barème. */
+        IngredientGap: {
+            code: string;
+            /** Format: int32 */
+            computed_s: number;
+            /** Format: int32 */
+            count: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            measured_s: number;
+            name: string;
+            prep: components["schemas"]["IngredientPrep"];
+        };
         /** @description Barème d'un ingrédient pour la découpe ; tout est facultatif. */
         IngredientPrep: {
             /**
@@ -2187,6 +2292,13 @@ export interface components {
              * @description Parage (laver, éplucher, parer), en secondes par kilo.
              */
             trim_s_per_kg?: number | null;
+        };
+        /** @description Un ingrédient découpé dans une recette, sans barème. */
+        IngredientRef: {
+            code: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
         };
         /**
          * @description Forme d'achat d'un ingrédient : rayon des courses et ligne Ciqual pour les apports.
@@ -2373,6 +2485,17 @@ export interface components {
             meal: components["schemas"]["Meal"];
             recipe: string;
             timing?: components["schemas"]["Timing"] | null;
+        };
+        /** @description L'écart des dernières cuissons (5 au plus) : médianes du réel et du calculé. */
+        MeasureSummary: {
+            /** Format: int32 */
+            computed_min: number;
+            /** Format: int32 */
+            count: number;
+            /** Format: int32 */
+            measured_min: number;
+            /** @description Plus de 25 % d'écart : la recette le dit (« chez vous : 62 min, calculé : 45 »). */
+            notable: boolean;
         };
         Member: {
             diet: components["schemas"]["Diet"];
@@ -2708,6 +2831,14 @@ export interface components {
             timer_s?: number | null;
             title: string;
         };
+        /** @description Une phase de la cuisson : son temps calculé et son temps réel (nul : pas passée, ou faite la veille). */
+        PhaseMeasure: {
+            /** Format: int32 */
+            computed_s: number;
+            /** Format: int32 */
+            measured_s?: number | null;
+            title: string;
+        };
         /**
          * @description La portion décrite : celle du membre relié au compte, ou une portion standard.
          * @enum {string}
@@ -2909,6 +3040,12 @@ export interface components {
             role: components["schemas"]["PortionRole"];
             state: components["schemas"]["IngredientState"];
             unit: components["schemas"]["Unit"];
+        };
+        /** @description Temps réel d'une recette chez le foyer. */
+        RecipeMeasures: {
+            /** @description Les dernières cuissons, la plus récente d'abord. */
+            cookings: components["schemas"]["CookingMeasure"][];
+            summary?: components["schemas"]["MeasureSummary"] | null;
         };
         /** @description Prix estimé d'une recette : pour la tablée d'un repas (ou une portion standard), et par portion standard. */
         RecipePrice: {
@@ -3427,6 +3564,12 @@ export interface components {
              * @description Minutes du début au service, boîtes comprises.
              */
             total_min: number;
+        };
+        /** @description « À revoir › Temps » : les écarts mesurés sur toutes les cuissons de l'instance, et ce qui manque au barème. */
+        TimingReview: {
+            cuts: components["schemas"]["CutGap"][];
+            ingredients: components["schemas"]["IngredientGap"][];
+            missing: components["schemas"]["IngredientRef"][];
         };
         /**
          * @description D'où vient le temps d'une variante.
@@ -4045,6 +4188,55 @@ export interface operations {
             };
         };
     };
+    correct_prep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientPrep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngredientPrep"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     put_link: {
         parameters: {
             query?: never;
@@ -4540,6 +4732,33 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    timing_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimingReview"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6531,6 +6750,36 @@ export interface operations {
                 };
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    read_measured: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipeMeasures"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

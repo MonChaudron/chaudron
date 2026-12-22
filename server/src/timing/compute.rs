@@ -292,6 +292,66 @@ pub fn compute(
     }
 }
 
+/// Le temps calculé d'un geste (ou d'une phase sans gestes), au barème seul : le rythme du foyer n'y est pas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub active_s: f64,
+    pub wait_s: f64,
+    /// Le minuteur tourne pendant les gestes suivants : l'attente ne retient pas à l'écran.
+    pub background: bool,
+    /// Une découpe : le rythme du foyer s'y applique.
+    pub prep: bool,
+}
+
+impl Screen {
+    /// Ce qu'on reste devant le geste : l'actif (découpe au rythme `pace`), et l'attente si elle retient.
+    pub fn expected_s(&self, pace: f64) -> f64 {
+        let active = if self.prep {
+            self.active_s * pace
+        } else {
+            self.active_s
+        };
+        if self.background {
+            active
+        } else {
+            active + self.wait_s
+        }
+    }
+}
+
+/// Le temps de chaque geste de chaque phase, au barème seul, pour les masses du créneau.
+pub fn screens(
+    phases: &[PhaseTime],
+    lines: &[LineMass],
+    fill: &HashMap<Vessel, FillRule>,
+) -> Vec<Vec<Screen>> {
+    let mut acc = Acc {
+        lines,
+        fill,
+        pace: 1.0,
+        complete: true,
+        prep_s: 0.0,
+        batches: Vec::new(),
+    };
+    phases
+        .iter()
+        .map(|p| {
+            p.times
+                .iter()
+                .map(|t| {
+                    let (active_s, wait_s, background, _) = acc.step(t);
+                    Screen {
+                        active_s,
+                        wait_s,
+                        background,
+                        prep: matches!(t, StepTime::Prep { .. }),
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
