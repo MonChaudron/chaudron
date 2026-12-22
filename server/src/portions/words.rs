@@ -69,6 +69,23 @@ fn feminine(n: u32) -> String {
 
 /// Un entier en mots, de 0 à 999 999 (« quatre-vingts », « deux cent un », « mille deux cents »).
 pub fn number(n: u32) -> String {
+    // « un million », « deux millions » : million est un nom, il s'accorde (u32 s'arrête sous cinq milliards).
+    let (m, rest) = (n / 1_000_000, n % 1_000_000);
+    if m > 0 {
+        let millions = match m {
+            1 => "un million".to_owned(),
+            _ => format!("{} millions", below_million(m)),
+        };
+        return match rest {
+            0 => millions,
+            _ => format!("{millions} {}", below_million(rest)),
+        };
+    }
+    below_million(n)
+}
+
+/// De 0 à 999 999.
+fn below_million(n: u32) -> String {
     let (k, r) = (n / 1000, n % 1000);
     if k == 0 {
         return below_1000(r);
@@ -171,6 +188,17 @@ pub fn quantity(qty: Option<f32>, unit: Unit) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn millions_sans_panique() {
+        assert_eq!(number(1_000_000), "un million");
+        assert_eq!(number(1_700_000), "un million sept cent mille");
+        assert_eq!(number(2_000_080), "deux millions quatre-vingts");
+        assert_eq!(
+            number(u32::MAX),
+            "quatre mille deux cent quatre-vingt-quatorze millions neuf cent soixante-sept mille deux cent quatre-vingt-quinze"
+        );
+    }
 
     #[test]
     fn nombres_en_mots() {
