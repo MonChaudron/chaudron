@@ -20,6 +20,7 @@ pub mod menus;
 pub mod notifications;
 pub mod nutrition;
 pub mod oauth;
+pub mod portions;
 pub mod prices;
 pub mod recipes;
 pub mod shopping;
